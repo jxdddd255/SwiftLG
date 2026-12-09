@@ -1,0 +1,31 @@
+[
+  {
+    "metric": "runtime_seconds",
+    "cases": 16,
+    "T8": 167.2598760251873,
+    "Ripple": 8.1364375,
+    "Ours_CPU": 5.617641843753518,
+    "Ours_GPU": 4.28293079911964
+  },
+  {
+    "metric": "hpwl_um",
+    "cases": 16,
+    "T8": 1919187.9405782113,
+    "Ripple": 1902135.1682542914,
+    "Ours_CPU": 1922044.835875
+  },
+  {
+    "metric": "mean_displacement_rows",
+    "cases": 16,
+    "T8": 0.7413336599060688,
+    "Ripple": 0.6899304776832562,
+    "Ours_CPU": 0.9434889766974682
+  },
+  {
+    "metric": "max_displacement_rows",
+    "cases": 16,
+    "T8": 39.21159375,
+    "Ripple": 29.890687500000002,
+    "Ours_CPU": 33.20003125
+  }
+]

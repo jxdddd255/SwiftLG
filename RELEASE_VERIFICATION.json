@@ -1,0 +1,205 @@
+{
+  "version": "FAST-order-refine-20261209-portable",
+  "checkpoint_step": 101400,
+  "fresh_cpu_run_cases": 16,
+  "placement_equivalence": [
+    {
+      "case": "des_perf_1",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "des_perf_a_md1",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "des_perf_a_md2",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "des_perf_b_md1",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "des_perf_b_md2",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "edit_dist_1_md1",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "edit_dist_a_md2",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "edit_dist_a_md3",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "fft_2_md2",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "fft_a_md2",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "fft_a_md3",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "pci_bridge32_a_md1",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "pci_bridge32_a_md2",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "pci_bridge32_b_md1",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "pci_bridge32_b_md2",
+      "placement_identical_to_recorded_release": true
+    },
+    {
+      "case": "pci_bridge32_b_md3",
+      "placement_identical_to_recorded_release": true
+    }
+  ],
+  "corrected_fft2_check": {
+    "hard_check": {
+      "version": "independent-oracle-0.2",
+      "status": "PASS",
+      "official_certification": false,
+      "scope": "supported raw-text placement and preservation profile",
+      "row_orientation_policy": "strict",
+      "symmetry_equivalent_single_row_cells": 0,
+      "rules": {
+        "input_coverage": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        },
+        "component_identity": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        },
+        "netlist_connectivity": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        },
+        "fixed_preservation": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        },
+        "semantic_def_preservation": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        },
+        "placed_status": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        },
+        "die_boundary": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        },
+        "overlap": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        },
+        "placement_blockage": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        },
+        "row_site": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        },
+        "macro_symmetry": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        },
+        "single_row_orientation": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        },
+        "fence": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        },
+        "pg_alignment": {
+          "status": "PASS",
+          "violations": 0,
+          "unknowns": 0,
+          "examples": []
+        }
+      },
+      "statistics": {
+        "movable": 32281,
+        "height_1": 28930,
+        "height_2": 2117,
+        "height_3": 705,
+        "height_4": 529
+      },
+      "source_components": 32281,
+      "output_components": 32281,
+      "rails": 190035,
+      "independence": {
+        "existing_checker_predicates": false,
+        "OpenDB": false,
+        "shared_parser_snapshot": false
+      },
+      "seconds": 9.625,
+      "semantic_equivalence": {
+        "status": "PASS",
+        "profile": "exact-token preservation fast path"
+      },
+      "geometry_revision": "SPECIALNET endpoint-extension default zero (DEF 5.8)"
+    },
+    "metrics": {
+      "cells": 32281,
+      "gp_hpwl_um": 445107.1615,
+      "hpwl_um": 507296.2275,
+      "hpwl_increment_pct": 13.971706451638388,
+      "max_displacement_um": 16.281,
+      "max_displacement_rows": 8.1405,
+      "mean_displacement_rows": 1.350731250580837
+    },
+    "evaluation_times": {
+      "parse_s": 3.547000000020489,
+      "independent_check_s": 9.625,
+      "metrics_s": 2.8119999999180436,
+      "total_s": 15.983999999938533
+    }
+  },
+  "historical_other_15_checks": "PASS; complete output DEF bytes equal prior checked release",
+  "scope": "Independent declared-rule checker; not official contest certification."
+}

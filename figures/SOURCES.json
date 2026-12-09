@@ -1,0 +1,243 @@
+{
+  "quality_sources": [
+    {
+      "case": "des_perf_1",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/des_perf_1/T8.json",
+      "quality_source_sha256": "46b18e40a94ae716d90464c242185623d255ff83eaac0788082fb19bc8d0b57d",
+      "candidate_sha256": "f01702c549e83d22afb8145e3aaba378d3066ff01fe427df100281d965766c66"
+    },
+    {
+      "case": "des_perf_1",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/des_perf_1/Ripple.json",
+      "quality_source_sha256": "281bcfe9e96b67b37544c4df7ab8623e1644a0706a6b83b87698207edeb27241",
+      "candidate_sha256": "b753d69beee255c8b5ec4dfcdd0c34dc402cede9c6fc33a4accba70f791ba3cf"
+    },
+    {
+      "case": "des_perf_a_md1",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/des_perf_a_md1/T8.json",
+      "quality_source_sha256": "1e2e9b43cdfb72d3027bb8fe954820a3a627eda251e45fd312a12ed0922a5176",
+      "candidate_sha256": "07fa40e7077a5a2b8dc75d6636fa2c0e6d7c29c1a2724914b8e3b72d4ae3f8f5"
+    },
+    {
+      "case": "des_perf_a_md1",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/des_perf_a_md1/Ripple.json",
+      "quality_source_sha256": "9beb838d1c0c65814fbd5147d4f89c0e6275316b477e3740e7584914f9f7586d",
+      "candidate_sha256": "bd5b8432f314df925c8a7fd249fc396a8c2531770840564a193f5fc235a50691"
+    },
+    {
+      "case": "des_perf_b_md1",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/des_perf_b_md1/T8.json",
+      "quality_source_sha256": "fce1e60aaa1ec2d21e00df6e595958dce62c49b31114a48e94944576bb6a5ab3",
+      "candidate_sha256": "4df6d02c4980d88b7313f89f5d030cd2ad69a094257bb84ff5663e2e4a059a27"
+    },
+    {
+      "case": "des_perf_b_md1",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/des_perf_b_md1/Ripple.json",
+      "quality_source_sha256": "e347f1a9c6260e3bf789eb3b8989c3596096ddb283ac87f5a49975fa7c2a5728",
+      "candidate_sha256": "1aeaa652c08f90e4efcc67558965e5e96c919fe7661803b8cbb1bfe355ec619b"
+    },
+    {
+      "case": "des_perf_b_md2",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/des_perf_b_md2/T8.json",
+      "quality_source_sha256": "fc73ad4045d95d7db08c7cc283a29beae30410a8852119182fa1e981e83e10a3",
+      "candidate_sha256": "9b25afb7a759e5ccd7eed18a322160b47b272f1b619d8f1ba439c8f05c053df4"
+    },
+    {
+      "case": "des_perf_b_md2",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/des_perf_b_md2/Ripple.json",
+      "quality_source_sha256": "9859dd208190c38405c091dcd2cd50efd3582a5cb278c1490aabfec1aac04f64",
+      "candidate_sha256": "ccb038f54eb35bc1d78dff9021dc532cd5e47bd46f521c40bdfbed4c76883ceb"
+    },
+    {
+      "case": "edit_dist_1_md1",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/edit_dist_1_md1/T8.json",
+      "quality_source_sha256": "05633bef471887cab4ffc3b9e802b6ad8d524013d205af935732d7e436398b0e",
+      "candidate_sha256": "869fb19e9797efe7231dc99be0e1ce38bf416140db2b4c3d3b47de824ec5e5ae"
+    },
+    {
+      "case": "edit_dist_1_md1",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/edit_dist_1_md1/Ripple.json",
+      "quality_source_sha256": "fa40d33357d777e1262150fe14729ca50da9efce34a8ef160bc84441e432e9f4",
+      "candidate_sha256": "0e8114de099ad6aef52b36121044fe819d6672b584f0c25b66b5b99f01072119"
+    },
+    {
+      "case": "edit_dist_a_md2",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/edit_dist_a_md2/T8.json",
+      "quality_source_sha256": "af6c97b6fe51f8aeb1d1626aa64d09b61f6479d8e325d9e666865270444b9009",
+      "candidate_sha256": "af16edf1317412fb366f196cc1b1f9391ac4d70dc3aecb15af3b161aea7e04dd"
+    },
+    {
+      "case": "edit_dist_a_md2",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/edit_dist_a_md2/Ripple.json",
+      "quality_source_sha256": "44dfc8692abcfea7107154b8777bcf4771635ef288e29336947a808c07aecb7e",
+      "candidate_sha256": "eeb9fb68cfece20e3c7a0736c7ce1d5d07242a290acdbe0f1272ae6668e032ff"
+    },
+    {
+      "case": "fft_2_md2",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/fft_2_md2/T8.json",
+      "quality_source_sha256": "bb5951884b373ff11e3f3fb867ec010fd13fac9f467435301ad9cee59b0771fa",
+      "candidate_sha256": "4e33e511f67c84a7f5f0c693d6120a02e924a0b873431cc62924758d0ca1c359"
+    },
+    {
+      "case": "fft_2_md2",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/fft_2_md2/Ripple.json",
+      "quality_source_sha256": "7a9249c05722c599ac7bf25c6d8442ac731612172570a66e4f5e65467bc95f6e",
+      "candidate_sha256": "e300299a5d99a7b37adf5f5b8a34f897d47f69b6f6092ab6beca2fe35af707c7"
+    },
+    {
+      "case": "fft_a_md2",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/fft_a_md2/T8.json",
+      "quality_source_sha256": "da58fec1657f935576d0a2e75854b34e117673b7278669521beff5f0d9075b37",
+      "candidate_sha256": "aabcca7fe2f2d6e6df70318a9af06db54b68d3691394befa2f9d671570cdbe70"
+    },
+    {
+      "case": "fft_a_md2",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/fft_a_md2/Ripple.json",
+      "quality_source_sha256": "a2c3ce76c56fce88e0ed83c8e3b75df84d923baf696ecfe85176e28abac6148d",
+      "candidate_sha256": "4775df05257db3bb12130988cd10b15d58d6629ec8b29efca400cfb540639d80"
+    },
+    {
+      "case": "pci_bridge32_a_md1",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/pci_bridge32_a_md1/T8.json",
+      "quality_source_sha256": "f1a4d310835c5ec58bec373870d9cb1e7010df5a4f436c7f272eb524375f023f",
+      "candidate_sha256": "d91f771ad58ad1afa75157014063f535af8cab1dc2a5a6080cd0a859300d56c9"
+    },
+    {
+      "case": "pci_bridge32_a_md1",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/pci_bridge32_a_md1/Ripple.json",
+      "quality_source_sha256": "843ead70f01fc0e32ede02e1cbb4063047e28009cc5e7e434ae16de07697bc11",
+      "candidate_sha256": "fb8b26bed1e45960adb63bfe17e30cfcc840ac17879eb11fe46fd87bc2e9c5b1"
+    },
+    {
+      "case": "pci_bridge32_a_md2",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/pci_bridge32_a_md2/T8.json",
+      "quality_source_sha256": "a42332785f9fdf159f006e8d015dbbf1d5d6d5b0b8acb5b34f295894c738bf7b",
+      "candidate_sha256": "c166cfd74d495c0e278994ceedaa7536c23623b65f4f24cf5dab281662ec4ebe"
+    },
+    {
+      "case": "pci_bridge32_a_md2",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/pci_bridge32_a_md2/Ripple.json",
+      "quality_source_sha256": "9e383b73dced208a18bc838e25f9b8a8cc98c061326b288ac5c58119dc20b1f7",
+      "candidate_sha256": "df1238405124124d46b1d92d99045c68043109e33b016e3e641ae19c7ef9bf23"
+    },
+    {
+      "case": "pci_bridge32_b_md1",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/pci_bridge32_b_md1/T8.json",
+      "quality_source_sha256": "7bd99ac6893541ce1e4b5ba22dd8b70e529b0eaf0078b90849c36b0c50f64f40",
+      "candidate_sha256": "e1c240be072cd252996172ad6c79a4d9801e3b307bc362fa4fceb5a6c1778455"
+    },
+    {
+      "case": "pci_bridge32_b_md1",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/pci_bridge32_b_md1/Ripple.json",
+      "quality_source_sha256": "ff47f73921f8b5d29ea29f518e80ff1359ecd5684ecc44d8ad818cb70ce13322",
+      "candidate_sha256": "5e379d9ad7f50ff23684bdea838c743b81d320e5b583b7e424d0d647cb3dd093"
+    },
+    {
+      "case": "pci_bridge32_b_md2",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/pci_bridge32_b_md2/T8.json",
+      "quality_source_sha256": "42308a17f85a5b11d08b451effe8920824f164fb4a0bb5f1fc0ad1bb9afd93b4",
+      "candidate_sha256": "f8b3cf7241bb9b1c4e23163be3e9776eda29b6f46db745899d92ead77a39c643"
+    },
+    {
+      "case": "pci_bridge32_b_md2",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/pci_bridge32_b_md2/Ripple.json",
+      "quality_source_sha256": "ce79d3529423d0fd2ed940e0baab915df162a3d2e80ee5c3757615b4dc3ec64f",
+      "candidate_sha256": "82c145d69a7b74b5d906ea5675938e4ecae8c76d816f0a4f392f4748333ec4bd"
+    },
+    {
+      "case": "des_perf_a_md2",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/des_perf_a_md2/T8.json",
+      "quality_source_sha256": "2467a372c0bb440205d246a5a6acc804c7be74cb799628b89148c5463eaabd56",
+      "candidate_sha256": "b48da0c09f84987ae7e4d0c5f99db42a583f6a72cd3b4bffac5d00eac7b44bfa"
+    },
+    {
+      "case": "des_perf_a_md2",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/des_perf_a_md2/Ripple.json",
+      "quality_source_sha256": "8c655fe7d6c3ae5e3bf3b4c58e15d1a395adaf60f7d02d363a7f51363d35d7bc",
+      "candidate_sha256": "019fc4db5df9bb57255ac81eecb5500c3faaa7384e095b973e9434191386a47a"
+    },
+    {
+      "case": "pci_bridge32_b_md3",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/pci_bridge32_b_md3/T8.json",
+      "quality_source_sha256": "91e4172aa918ab4c20219b8dd8115bfe5caf40bead432790a73636852ed099a2",
+      "candidate_sha256": "4bb627cbf1c7723bfa3cc3772f2cb37f0159e21017d18d339f3c12d551275693"
+    },
+    {
+      "case": "pci_bridge32_b_md3",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/pci_bridge32_b_md3/Ripple.json",
+      "quality_source_sha256": "86f64c5c13cc2d655be5b5c8d6efc161c38c04c8c45d43858ac638a31679a48d",
+      "candidate_sha256": "77149a0224f119d4a4ed01a1a5a0c841785d421d7e51c97691d9fb9518f698aa"
+    },
+    {
+      "case": "fft_a_md3",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/fft_a_md3/T8.json",
+      "quality_source_sha256": "b34422e572d8bbcff35113e321a1cbdf63b70a340af0306d32d8afc3191ef316",
+      "candidate_sha256": "9879f3fdecaa79c3342d9d253426a21eeb351fbf63525349d3a74ccb064df95f"
+    },
+    {
+      "case": "fft_a_md3",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/fft_a_md3/Ripple.json",
+      "quality_source_sha256": "6b0ad1dd6603ddff41fd618c46c0b0f2d4558f097da0de446dd03336493dea04",
+      "candidate_sha256": "30c4056e85b7b2fff6cdcbfbb23889c27c6280b2e3e2d6a6f7f2ece615cde7c3"
+    },
+    {
+      "case": "edit_dist_a_md3",
+      "method": "T8",
+      "quality_source": "ICCAD16_Final_Verified/compare4/edit_dist_a_md3/T8.json",
+      "quality_source_sha256": "0ef71902f46e4a193604562fd2666db4c80114b1fabd929e58be3764a0283ec0",
+      "candidate_sha256": "af82cd821e5ccf9ec2a7e5b943675121e7dae48522f155ada530b61588c7db9d"
+    },
+    {
+      "case": "edit_dist_a_md3",
+      "method": "Ripple",
+      "quality_source": "ICCAD16_Final_Verified/compare4/edit_dist_a_md3/Ripple.json",
+      "quality_source_sha256": "22319dc936ad07fcc5a2f628edd79b62eb0018880e658b1ca93ca9b211a9242d",
+      "candidate_sha256": "becb72cebeeb1eaef155399ad9c40cc9c6d8f3c41ceeda72dd4ffd60f152ca55"
+    }
+  ],
+  "baseline_runtime_source": "ICCAD16_Final_Verified/baseline_runtime.csv",
+  "baseline_runtime_sha256": "c3016c6e262b45853abb0a7c5b9aa110de09d2fb295b1af36b68348619d5dfbf",
+  "aggregate": "Arithmetic mean of sixteen per-case values; each case has equal weight",
+  "plotted_quality_device": "CPU",
+  "plotted_runtime_methods": [
+    "T8",
+    "Ripple",
+    "Ours_CPU",
+    "Ours_GPU"
+  ],
+  "runtime_axis_policy": "Adaptive linear broken axis when T8 exceeds the other methods by at least fourfold; continuous otherwise. Each plot states its own omitted range.",
+  "case_runtime": "Our raw-four-file to DEF; excludes shared initialization and independent evaluation",
+  "cpu_initialization_seconds": 4.9120379000669345,
+  "gpu_initialization_seconds": 4.789221660001203,
+  "input_issue_policy": "Original-input UNKNOWN is not counted as algorithm failure; all sixteen cases included"
+}

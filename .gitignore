@@ -1,0 +1,14 @@
+output/*
+!output/.gitkeep
+util/bin/
+__pycache__/
+*.pyc
+*.obj
+*.log
+*.aux
+*.out
+*.toc
+*.synctex.gz
+report/build/
+report/build_stdout.txt
+report/aggregate_metrics.png
