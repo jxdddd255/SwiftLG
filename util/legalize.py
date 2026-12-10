@@ -1,8 +1,17 @@
 """阶段四：调用当前采用的FAST-order-refine原生后端。"""
 
+import json
 import numpy as np
 
 from util.native_tools import run_native
+
+EDGE_WEIGHT = 8
+DISTANCE_WEIGHT = .08
+CONGESTION_WEIGHT = 0
+ACTIVATION_WEIGHT = .01
+EVICTION_WEIGHT = .02
+EVICTION_COUNT_WEIGHT = .25
+SOLVER_THREADS = 8
 
 
 def legalize(design, candidates, working_directory):
@@ -21,5 +30,8 @@ def legalize(design, candidates, working_directory):
 
     # N/4沿用已采用基线的事件预算；算法运行时不编译工具。
     cell_count = len(candidates["channel_ids"])
-    run_native("legalize", [design["compact_directory"], prediction_directory, output_file, cell_count // 4])
+    detail = run_native("legalize", [design["compact_directory"], prediction_directory, output_file,
+        cell_count // 4, EDGE_WEIGHT, DISTANCE_WEIGHT, CONGESTION_WEIGHT,
+        ACTIVATION_WEIGHT, EVICTION_WEIGHT, EVICTION_COUNT_WEIGHT, SOLVER_THREADS, .5, 1])
+    design['backend_statistics'] = json.loads(detail)
     return np.load(output_file, allow_pickle=False)

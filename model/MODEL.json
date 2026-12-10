@@ -1,6 +1,0 @@
-{
-  "step": 101400,
-  "source_sha256": "59da8db55f5cbf90a06a7daf0a837380e290bd42ebdb6053b6fe6231ace093f7",
-  "inference_sha256": "b1f7cf1dd9dcad6db963b0b0d39b10d475a6ad3949f56b06dd10b955f63c6c93",
-  "contents": "Same model tensors; optimizer and training RNG omitted from inference package"
-}

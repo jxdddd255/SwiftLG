@@ -5,6 +5,9 @@
 #include <lemon/network_simplex.h>
 
 #include <algorithm>
+#include <atomic>
+#include <exception>
+#include <thread>
 #include <climits>
 
 #include <array>
@@ -70,6 +73,17 @@ using L = long long;
 
 using Key = std::pair<double, I>;
 
+// Network score-loss coefficient remains exactly one. These are relative
+// physical-cost weights; constraints and the event/search budgets are unchanged.
+double distance_weight = .02;
+double congestion_weight = .002;
+double activation_weight = .01;
+double eviction_weight = .02;
+double eviction_count_weight = .25;
+I solver_threads = 1;
+double order_anchor_fraction = .5;
+bool joint_near_rescue = true;
+
 double elapsed(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 
 void need(bool ok, const char *message) {
@@ -82,7 +96,7 @@ struct Times {
     double load = 0, channels = 0, mock = 0, activation = 0, initial_check = 0, witness = 0, candidate = 0,
            dp = 0, plan = 0, links = 0, incremental = 0, flow_build = 0, flow_solve = 0, final_check = 0,
            core_seed = 0, joint_build = 0, joint_solve = 0;
-    L flow_calls = 0;
+    L flow_calls = 0, spacing_arcs = 0;
 };
 
 struct Counts {
@@ -144,10 +158,17 @@ struct Scene {
 
     I rows = 0, pitch = 200, height = 2000;
     double rho = .1;
+    double movement_limit = -1;
+    I origin_y = 0;
+    std::vector<I> original_xy;
     std::vector<Cell> cells;
     std::vector<Resource> resources;
     std::vector<std::vector<I>> by_row;
     std::vector<I> pg;
+    // 表值是最小间距site数；边类型是单元模板的类别，不送入网络。
+    std::vector<I> edge_types, edge_spacing, row_mirror;
+    I edge_type_count = 0;
+    double edge_weight = 0;
 };
 
 Scene load_scene(const std::string &root) {
@@ -159,6 +180,10 @@ Scene load_scene(const std::string &root) {
 
     auto xy = npy<float>(root + "/cell_xy.npy", "<f4");
     s.pg = npy<I>(root + "/row_pg.npy", "<i4");
+    s.edge_types = npy<I>(root + "/edge_types.npy", "<i4");
+    s.edge_spacing = npy<I>(root + "/edge_spacing.npy", "<i4");
+    s.row_mirror = npy<I>(root + "/row_mirror.npy", "<i4");
+    s.edge_type_count = I(std::sqrt(double(s.edge_spacing.size())));
     s.rows = ptr.size() - 1;
     s.by_row.resize(s.rows);
 
@@ -167,8 +192,10 @@ Scene load_scene(const std::string &root) {
     s.pitch = json_number(meta, "pitch_dbu");
     s.height = json_number(meta, "row_height_dbu");
     s.rho = double(s.pitch) / s.height;
+    s.movement_limit = json_number(meta, "maximum_movement_rows");
     auto origin = meta.find("[", meta.find("\"origin\""));
     I origin_x = std::strtol(meta.c_str() + origin + 1, nullptr, 10);
+    s.origin_y = std::strtol(meta.c_str() + meta.find(',', origin) + 1, nullptr, 10);
 
     for (I r = 0; r < s.rows; ++r)
         for (I j = ptr[r]; j < ptr[r + 1]; ++j) {
@@ -182,6 +209,7 @@ Scene load_scene(const std::string &root) {
                            xy[2 * i + 1], orig[2 * i] - origin_x});
     }
 
+    s.original_xy = std::move(orig);
     return s;
 }
 
@@ -335,7 +363,7 @@ struct Graph {
         auto a = channel(i);
         lower[i] = a.left;
         upper[i] = a.right - s.cells[i].w;
-        key[i] = std::max(double(lower[i]), std::min(s.cells[i].gx, double(upper[i]))) + s.cells[i].w * .5;
+        key[i] = std::max(double(lower[i]), std::min(s.cells[i].gx, double(upper[i]))) + s.cells[i].w * order_anchor_fraction;
     }
 
     I slot(I cell, I resource) const {
@@ -787,8 +815,8 @@ SourcePlan make_source_plan(Graph &g) {
                 continue;
             auto channel = g.t.all[id];
             I r = channel.resources[0], cap = g.s.resources[r].right - g.s.resources[r].left;
-            double value = g.p.loss[i][k] - g.p.loss[i][g.rank[i]] + .02 * distance(g.s, i, channel) +
-                           .002 * std::max(I(0), g.load[r] + width - cap) + .01;
+            double value = g.p.loss[i][k] - g.p.loss[i][g.rank[i]] + distance_weight * distance(g.s, i, channel) +
+                           congestion_weight * std::max(I(0), g.load[r] + width - cap) + activation_weight;
             best = std::min(best, value);
         }
         // This is the unchanged per-site base price. Whole-move planning accounts
@@ -881,7 +909,7 @@ struct Repair {
                         continue;
                     const auto &next = g.t.all[id];
                     double cost = g.p.loss[i][k] - g.p.loss[i][g.rank[i]] +
-                                  .02 * (distance(g.s, i, next) - old_distance) + .01;
+                                  distance_weight * (distance(g.s, i, next) - old_distance) + activation_weight;
                     cached_cost[i][k] = cost;
                     if (next.row == current.row && next.left == current.left && next.right == current.right)
                         continue;
@@ -1097,7 +1125,15 @@ FlowResult flow(const Scene &s, const std::vector<I> &lo, const std::vector<I> &
         caps[edge] = cap;
         costs[edge] = cost;
     };
-    L hard = 2 * L(s.pitch) * s.cells.size() + 1;
+    const L spacing_capacity = L(std::llround(s.edge_weight * s.pitch));
+    L soft_capacity_sum = 0;
+    for (auto e : edges) {
+        const I a = s.edge_types[2 * e.first + 1], b = s.edge_types[2 * e.second];
+        if (s.edge_spacing[a * s.edge_type_count + b] > 0)
+            soft_capacity_sum += spacing_capacity;
+    }
+    // 所有有限惩罚边容量之和也是硬边容量上界的一部分，避免软项压过硬几何。
+    L hard = 2 * L(s.pitch) * s.cells.size() + soft_capacity_sum + 1;
 
     for (I i = 0; i < I(s.cells.size()); ++i) {
         I u = i + 1;
@@ -1114,8 +1150,19 @@ FlowResult flow(const Scene &s, const std::vector<I> &lo, const std::vector<I> &
         add(u, 0, f, q + 1);
     }
 
-    for (auto e : edges)
+    for (auto e : edges) {
         add(e.first + 1, e.second + 1, hard, -s.cells[e.first].w);
+        const I left_type = s.edge_types[2 * e.first + 1];
+        const I right_type = s.edge_types[2 * e.second];
+        const I gap = s.edge_spacing[left_type * s.edge_type_count + right_type];
+        if (gap > 0 && s.edge_weight > 0) {
+            // 硬边保留不重叠；有限容量的平行边对应lambda*max(0,所缺间距)。
+            // 原位移目标的斜率按pitch缩放，惩罚容量使用同一缩放。
+            add(e.first + 1, e.second + 1, spacing_capacity,
+                -s.cells[e.first].w - gap);
+            ++times.spacing_arcs;
+        }
+    }
 
     lemon::NetworkSimplex<Digraph, L, L> solver(graph);
     times.flow_build += elapsed(start);
@@ -1187,20 +1234,60 @@ FlowResult component_flow(const Scene &s, const std::vector<I> &lo, const std::v
     for (auto e : edges) {
         links[group[e.first]].emplace_back(local[e.first], local[e.second]);
     }
+    std::vector<FlowResult> answers(count);
+    std::vector<Times> measurements(count);
+    std::vector<std::exception_ptr> errors(count);
+    std::atomic<I> next_group{0};
+
+    // 不同连通分量无公共约束；只并行求解，不改分量内节点或边的顺序。
+    auto solve_groups = [&]() {
+        while (true) {
+            I g = next_group.fetch_add(1);
+            if (g >= count)
+                return;
+            try {
+                Scene part;
+                part.pitch = s.pitch;
+                part.edge_weight = s.edge_weight;
+                part.edge_type_count = s.edge_type_count;
+                part.edge_spacing = s.edge_spacing;
+                std::vector<I> lower, upper;
+                for (I i : members[g]) {
+                    part.cells.push_back(s.cells[i]);
+                    part.edge_types.push_back(s.edge_types[2 * i]);
+                    part.edge_types.push_back(s.edge_types[2 * i + 1]);
+                    lower.push_back(lo[i]);
+                    upper.push_back(hi[i]);
+                }
+                answers[g] = flow(part, lower, upper, links[g], measurements[g]);
+            } catch (...) {
+                errors[g] = std::current_exception();
+            }
+        }
+    };
+    std::vector<std::thread> workers;
+    I thread_count = std::min(solver_threads, count);
+    for (I thread = 1; thread < thread_count; ++thread)
+        workers.emplace_back(solve_groups);
+    solve_groups();
+    for (auto &worker : workers)
+        worker.join();
+
     FlowResult result;
     result.ran = true;
     result.x.resize(n);
+    // 每个求解器只写自己的结果和计数；按原分量顺序归并，避免共享统计竞争。
     for (I g = 0; g < count; ++g) {
-        Scene part;
-        part.pitch = s.pitch;
-        std::vector<I> lower, upper;
-        for (I i : members[g]) {
-            part.cells.push_back(s.cells[i]);
-            lower.push_back(lo[i]);
-            upper.push_back(hi[i]);
-        }
+        if (errors[g])
+            std::rethrow_exception(errors[g]);
+        const auto &f = answers[g];
+        const auto &measurement = measurements[g];
+        times.flow_build += measurement.flow_build;
+        times.flow_solve += measurement.flow_solve;
+        times.final_check += measurement.final_check;
+        times.flow_calls += measurement.flow_calls;
+        times.spacing_arcs += measurement.spacing_arcs;
         largest = std::max(largest, I(members[g].size()));
-        auto f = flow(part, lower, upper, links[g], times);
         result.objective += f.objective;
         result.arcs += f.arcs;
         for (I j = 0; j < I(members[g].size()); ++j)
@@ -1354,10 +1441,16 @@ FlowResult finish_basic(Graph &g, bool partition = false) {
     std::sort(edges.begin(), edges.end());
     edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
     g.times.flow_build += elapsed(start);
+    Scene oriented = g.s;
+    for (I i = 0; i < I(oriented.cells.size()); ++i) {
+        const I row = g.channel(i).row;
+        if (oriented.cells[i].h == 1 && oriented.row_mirror[row])
+            std::swap(oriented.edge_types[2 * i], oriented.edge_types[2 * i + 1]);
+    }
     if (!partition)
-        return flow(g.s, g.lower, g.upper, edges, g.times);
+        return flow(oriented, g.lower, g.upper, edges, g.times);
     I groups = 0, largest = 0;
-    return component_flow(g.s, g.lower, g.upper, edges, g.times, groups, largest);
+    return component_flow(oriented, g.lower, g.upper, edges, g.times, groups, largest);
 }
 
 FlowResult finish(Graph &g, bool partition = false) {
@@ -1897,9 +1990,10 @@ FlowResult finish_with_reinsertion(Graph &g) {
             }
         }
 
-        if (chosen < 0) {
+        if (chosen < 0 || (joint_near_rescue && g.s.movement_limit > 0 && best > g.s.movement_limit)) {
 
-            double plan_cost = 1e100;
+            // 直接空放若已超限，也与近处协同腾位比较；保持原有代价和迁出优先级。
+            double plan_cost = chosen < 0 ? 1e100 : best;
             std::vector<I> evict;
 
             auto plan = [&](I id) {
@@ -1982,9 +2076,9 @@ FlowResult finish_with_reinsertion(Graph &g) {
                     blockers.erase(std::unique(blockers.begin(), blockers.end()), blockers.end());
 
                     double cost = std::abs(channel.row - cell.gy) + g.s.rho * std::abs(x - cell.gx) +
-                                  .25 * blockers.size();
+                                  eviction_count_weight * blockers.size();
                     for (I b : blockers)
-                        cost += .02 * g.s.rho * g.s.cells[b].w * g.s.cells[b].h;
+                        cost += eviction_weight * g.s.rho * g.s.cells[b].w * g.s.cells[b].h;
 
                     if (cost < plan_cost - 1e-12) {
                         plan_cost = cost;
@@ -2131,6 +2225,15 @@ int main(int argc, char **argv) {
         Counts count;
         auto start = Clock::now();
         Scene s = load_scene(argv[1]);
+        s.edge_weight = argc >= 6 ? std::stod(argv[5]) : 0;
+        if (argc >= 7) distance_weight = std::stod(argv[6]);
+        if (argc >= 8) congestion_weight = std::stod(argv[7]);
+        if (argc >= 9) activation_weight = std::stod(argv[8]);
+        if (argc >= 10) eviction_weight = std::stod(argv[9]);
+        if (argc >= 11) eviction_count_weight = std::stod(argv[10]);
+        if (argc >= 12) solver_threads = std::stoi(argv[11]);
+        if (argc >= 13) order_anchor_fraction = std::stod(argv[12]);
+        if (argc >= 14) joint_near_rescue = std::stoi(argv[13]) != 0;
         times.load = elapsed(start);
 
         start = Clock::now();
@@ -2144,8 +2247,65 @@ int main(int argc, char **argv) {
         Graph g(s, table, p, times, count);
         times.activation += elapsed(start);
         I event_limit = argc >= 5 ? std::stoi(argv[4]) : I(s.cells.size() / 8);
-        Repair(g, 8, event_limit, .002).run();
-        auto result = finish_with_reinsertion(g);
+        FlowResult result;
+        if (argc < 15) {
+            Repair(g, 8, event_limit, congestion_weight).run();
+            result = finish_with_reinsertion(g);
+        } else {
+            // 对最终布局中的全部超限单元复用同一个重放过程，最多一遍。
+            auto seed = npy<I>(argv[14], "<i4");
+            Predictions current = p;
+            for (I i = 0; i < I(s.cells.size()); ++i) {
+                I id = seed[4 * i + 2], at = 1;
+                current.ids[i].fill(-1);
+                current.loss[i].fill(0);
+                current.ids[i][0] = id;
+                for (I k = 0; k < CANDIDATES && at < CANDIDATES; ++k)
+                    if (p.ids[i][k] >= 0 && p.ids[i][k] != id)
+                        current.ids[i][at++] = p.ids[i][k];
+            }
+            Graph work(s, table, current, times, count);
+            FlowResult previous;
+            previous.ran = true;
+            previous.x.resize(s.cells.size());
+            previous.selected.resize(s.cells.size());
+            auto movement = [&](I i, L x, I cid) {
+                return std::llabs(x * s.pitch - s.cells[i].anchor) +
+                       std::llabs(L(table.all[cid].row) * s.height + s.origin_y - s.original_xy[2 * i + 1]);
+            };
+            for (I i = 0; i < I(s.cells.size()); ++i) {
+                previous.x[i] = seed[4 * i];
+                previous.selected[i] = seed[4 * i + 2];
+                work.key[i] = previous.x[i] + s.cells[i].w * .5;
+                work.insert(i, false);
+                if (movement(i, previous.x[i], previous.selected[i]) > s.movement_limit * s.height)
+                    work.source_removed.push_back(i);
+            }
+            // 接受准则是位移质量项Sam*Smm；这是优化目标，不是结果合法性复查。
+            auto quality = [&](const FlowResult &f) {
+                double sum[4]{}, population[4]{}, maximum = 0, excessive = 0;
+                for (I i = 0; i < I(s.cells.size()); ++i) {
+                    I cid = f.selected.empty() ? current.ids[i][0] : f.selected[i];
+                    double d = double(movement(i, f.x[i], cid)) / s.height;
+                    sum[s.cells[i].h - 1] += d;
+                    population[s.cells[i].h - 1] += 1;
+                    maximum = std::max(maximum, d);
+                    if (d > s.movement_limit) excessive += d;
+                }
+                double average = 0;
+                for (I h = 0; h < 4; ++h)
+                    if (population[h]) average += sum[h] / population[h] / 4;
+                return average * (1 + maximum / 100 * std::max(1., excessive / s.movement_limit));
+            };
+            result = previous;
+            if (!work.source_removed.empty()) {
+                work.source_ready = true;
+                work.counts.final_bad = work.source_removed.size();
+                auto candidate = finish_with_reinsertion(work);
+                if (candidate.ran && quality(candidate) < quality(previous))
+                    result = std::move(candidate);
+            }
+        }
         if (result.ran)
             save_positions(argv[3], g, result);
 
@@ -2156,6 +2316,10 @@ int main(int argc, char **argv) {
                   << (result.ran ? "feasible" : "infeasible_top4") << "\",\"cells\":" << s.cells.size()
                   << ",\"rows\":" << s.rows << ",\"channels\":" << table.all.size()
                   << ",\"event_limit\":" << event_limit
+                  << ",\"coefficients\":{\"network_loss\":1,\"distance\":" << distance_weight
+                  << ",\"congestion\":" << congestion_weight << ",\"activation\":" << activation_weight
+                  << ",\"eviction\":" << eviction_weight << ",\"edge\":" << s.edge_weight
+                  << ",\"eviction_count\":" << eviction_count_weight << "}"
                   << ",\"event_budget_reached\":" << (count.budget ? "true" : "false")
                   << ",\"prediction_load_s\":" << prediction_load << ",\"wall_s\":" << elapsed(begin)
                   << ",\"peak_rss_bytes\":" << L(usage.ru_maxrss) * 1024
@@ -2200,6 +2364,7 @@ int main(int argc, char **argv) {
         OUT(joint_build, times);
         OUT(joint_solve, times);
         OUT(flow_calls, times);
+        OUT(spacing_arcs, times);
 
         std::cout << "},\"counts\":{";
         comma = false;
