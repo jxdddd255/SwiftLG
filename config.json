@@ -1,0 +1,22 @@
+{
+  "mean": 2.0,
+  "contrast": 1.0,
+  "top": 2,
+  "density": 0.24,
+  "window": 12.8,
+  "initial_distance": 0.09,
+  "initial_activation": 0.01,
+  "excess": 32,
+  "edge": 5.0,
+  "distance": 0.06,
+  "congestion": 0.008,
+  "activation": 0.0425,
+  "eviction": 0.005,
+  "eviction_count": 0.0703125,
+  "joint_pin": 1.0,
+  "joint_edge": 1.0,
+  "tail_fraction": 0.256,
+  "anchor": 0.25,
+  "event_fraction": 0.5,
+  "whole_rounds": 1
+}

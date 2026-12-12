@@ -1,34 +1,31 @@
-"""输入/输出候选：输入阶段保留原始DEF，输出阶段直接填入最终位置。"""
+"""Single-read retained input and single-write DEF output."""
 import ctypes
 import json
 import os
 from pathlib import Path
-
 import numpy as np
-
-from util.optimize_slots import placement_orientations
-
+from util.orientation import placement_orientations
+from util.native_tools import PARAMETERS, BIN_DIRECTORY
 
 LIBRARY = None
 
-
 def preload_library():
-    """预加载一次原生动态库；不读取任何案例数据。"""
+    """Load input-independent native code once; do not read a case here."""
     global LIBRARY
     if LIBRARY is None:
-        name = 'def_io.dll' if os.name == 'nt' else 'def_io.so'
-        library = ctypes.CDLL(str(Path(__file__).resolve().parent / name))
+        suffix = ".dll" if os.name == "nt" else ".so"
+        library = ctypes.CDLL(str(BIN_DIRECTORY / ("reader" + suffix)))
         library.read_design.argtypes = [ctypes.c_char_p] * 5
         library.read_design.restype = ctypes.c_void_p
         library.write_design.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int64), ctypes.c_char_p]
         library.write_design.restype = ctypes.c_int
         library.release_design.argtypes = [ctypes.c_void_p]
         library.release_design.restype = None
-        library.last_error.argtypes = []
         library.last_error.restype = ctypes.c_char_p
+        library.cached_data.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_size_t)]
+        library.cached_data.restype = ctypes.c_void_p
         LIBRARY = library
     return LIBRARY
-
 
 class DefBuffer:
     """拥有一个案例的原文字节和字段偏移；确保异常退出时同样释放内存。"""
@@ -44,7 +41,6 @@ class DefBuffer:
     def __del__(self):
         self.close()
 
-
 def read_input(input_files, working_directory):
     """输入四个Path；返回基线设计字典，额外持有当前案例的DefBuffer。"""
     library = preload_library()
@@ -59,17 +55,15 @@ def read_input(input_files, working_directory):
         raise RuntimeError(library.last_error().decode('utf-8', errors='replace'))
     retained = DefBuffer(library, handle)
     metadata = json.loads((directory / 'metadata.json').read_text())
-    names = json.loads((directory / 'names.json').read_text())
     arrays = {}
-    for name in ['cell_xy', 'cell_index', 'original_xy', 'templates', 'fixed_xy',
-                 'strips', 'row_ptr', 'row_pg', 'net_ptr', 'net_members']:
+    for name in ['cell_xy', 'cell_index', 'original_xy', 'templates',
+                 'strips', 'row_ptr', 'row_pg']:
         arrays[name] = np.load(directory / (name + '.npy'), allow_pickle=False)
     codes = np.load(directory / 'row_orientations.npy', allow_pickle=False).ravel()
     orientations = np.asarray(['N', 'FS', 'FN', 'S', 'E', 'FE', 'W', 'FW'])
-    return {'metadata': metadata, 'arrays': arrays, 'movable_names': names['movable'],
+    return {'metadata': metadata, 'arrays': arrays, 
             'row_orientations': orientations[codes], 'input_def': Path(input_files['input_def']),
             'compact_directory': directory, 'def_buffer': retained}
-
 
 def write_def(design, placement, output_file, working_directory):
     """输入int32[N,4]布局；由内存原文直接输出DEF，关闭后释放原文。"""
@@ -89,3 +83,45 @@ def write_def(design, placement, output_file, working_directory):
             raise RuntimeError(retained.library.last_error().decode('utf-8', errors='replace'))
     finally:
         retained.close()
+
+def cached_array(buffer, kind, ctype, width):
+    """返回借用句柄的数组视图；句柄在唯一DEF写出之后释放。"""
+    count = ctypes.c_size_t()
+    address = buffer.library.cached_data(buffer.handle, kind, ctypes.byref(count))
+    if not count.value:
+        dtype = np.int64 if width == 8 else np.int32
+        return np.empty((0, width), dtype=dtype)
+    array_type = ctype * (count.value * width)
+    return np.ctypeslib.as_array(array_type.from_address(address)).reshape(count.value, width)
+
+def prepare_cached(design, input_files):
+    """附接半DBU引脚/固定矩形与模板对称标记；间距表由同一读取器提供。"""
+    buffer = design["def_buffer"]
+    design["pin_rects"] = cached_array(buffer, 0, ctypes.c_int64, 8)
+    design["pin_fixed"] = cached_array(buffer, 1, ctypes.c_int64, 8)
+    flags = cached_array(buffer, 2, ctypes.c_int32, 1).ravel()
+    design["template_flip_y"] = (flags & 4) != 0
+
+def prepare_design(design, input_files):
+    """Attach borrowed pin rectangles and height weights to the parsed design.
+
+    The returned design keeps its retained DEF buffer alive until write_def.
+    Coordinates use site columns and row indices; pins use half-DBU rectangles.
+    """
+    prepare_cached(design, input_files)
+    arrays = design["arrays"]
+    heights = arrays["templates"][arrays["cell_index"][:, 0], 1]
+    counts = np.bincount(heights, minlength=5)
+    total = len(heights)
+    weights = np.ones(5, np.float64)
+    denominator = 0.
+    for height in range(1, 5):
+        if counts[height]:
+            weights[height] = (total / counts[height]) ** PARAMETERS["contrast"]
+            denominator += counts[height] / total * weights[height]
+    for height in range(1, 5):
+        if counts[height]:
+            weights[height] *= PARAMETERS["mean"] / denominator
+    design["height_weights"] = weights
+    np.save(design["compact_directory"] / "height_weights.npy", weights)
+    return design

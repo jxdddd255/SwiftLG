@@ -1,37 +1,34 @@
-"""阶段四：调用当前采用的FAST-order-refine原生后端。"""
-
+"""Conflict repair and fixed-row/order placement using the adopted LEMON backend."""
 import json
 import numpy as np
+from util.native_tools import PARAMETERS, run_native
 
-from util.native_tools import run_native
 
-EDGE_WEIGHT = 8
-DISTANCE_WEIGHT = .08
-CONGESTION_WEIGHT = 0
-ACTIVATION_WEIGHT = .01
-EVICTION_WEIGHT = .02
-EVICTION_COUNT_WEIGHT = .25
-SOLVER_THREADS = 8
+def legalizer_arguments(design, working_directory, output_file):
+    """Return the same ordered arguments for initial placement and tail replay.
+
+    design contains parsed arrays and its compact directory; output_file is the
+    native int32[N,4] placement file. The caller appends a seed for replay mode.
+    """
+    count = len(design["arrays"]["cell_xy"])
+    return [design["compact_directory"], working_directory / "predictions", output_file,
+        int(count * PARAMETERS["event_fraction"]), PARAMETERS["edge"], PARAMETERS["distance"],
+        PARAMETERS["congestion"], PARAMETERS["activation"], PARAMETERS["eviction"],
+        PARAMETERS["eviction_count"], 8, PARAMETERS["anchor"], 1]
 
 
 def legalize(design, candidates, working_directory):
-    """
-    目的：完成候选改选、共享行约束传播、LEMON落位及相邻顺序改善。
-    输入：设计字典、候选字典与本次临时目录Path。
-    输出：int32[N,4]数组，每行为[x_site, row, channel_id, candidate_rank]。
-    candidate_rank为-1表示使用了网络前16个候选之外的可用通道。
-    """
-    prediction_directory = working_directory / "predictions"
-    prediction_directory.mkdir()
-    np.save(prediction_directory / "ids.npy", candidates["channel_ids"])
-    np.save(prediction_directory / "score_loss.npy", candidates["score_losses"])
-    np.save(prediction_directory / "channel_table.npy", candidates["channel_table"])
-    output_file = working_directory / "placement.npy"
+    """Map candidates[N,16] to int32[N,4] site/row/channel/rank placements.
 
-    # N/4沿用已采用基线的事件预算；算法运行时不编译工具。
-    cell_count = len(candidates["channel_ids"])
-    detail = run_native("legalize", [design["compact_directory"], prediction_directory, output_file,
-        cell_count // 4, EDGE_WEIGHT, DISTANCE_WEIGHT, CONGESTION_WEIGHT,
-        ACTIVATION_WEIGHT, EVICTION_WEIGHT, EVICTION_COUNT_WEIGHT, SOLVER_THREADS, .5, 1])
-    design['backend_statistics'] = json.loads(detail)
-    return np.load(output_file, allow_pickle=False)
+    This stage preserves shared-row geometric constraints. Local whole-cell
+    choices, source compression and generic reinsertion precede LEMON placement.
+    """
+    predictions = working_directory / "predictions"
+    predictions.mkdir()
+    np.save(predictions / "ids.npy", candidates["channel_ids"])
+    np.save(predictions / "score_loss.npy", candidates["score_losses"])
+    np.save(predictions / "channel_table.npy", candidates["channel_table"])
+    output = working_directory / "placement.npy"
+    detail = run_native("legalize", legalizer_arguments(design, working_directory, output))
+    design["backend_statistics"] = json.loads(detail)
+    return np.load(output, allow_pickle=False)

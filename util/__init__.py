@@ -1,1 +1,1 @@
-"""四文件输入、网络推理和合法化各阶段的实现。"""
+"""Stages of the geometric mixed-height legalizer."""

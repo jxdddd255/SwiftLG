@@ -1,0 +1,10 @@
+{
+  "version": "GeoFlow-LG-20261212",
+  "method": "geometric candidates, width-flow propagation, repaired placement and pin-aware shift",
+  "learned_model": false,
+  "initial_candidates": 2,
+  "algorithm_threads": 8,
+  "platform": "Linux x86-64",
+  "compiler": "GCC C++14; main O3/native, other kernels O2",
+  "timing": "first case-specific file read to sole DEF close; installation/preload and external evaluation excluded"
+}

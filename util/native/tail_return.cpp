@@ -14,7 +14,6 @@
 using I=int32_t;
 using L=int64_t;
 using Clock=std::chrono::steady_clock;
-
 // 与std::clamp等价，兼容远端GCC5的C++14标准库。
 I clamp_site(I value,I lower,I upper) { return std::min(std::max(value,lower),upper); }
 #ifdef _WIN32
@@ -24,7 +23,6 @@ I clamp_site(I value,I lower,I upper) { return std::min(std::max(value,lower),up
 #endif
 double elapsed(Clock::time_point start) { return std::chrono::duration<double>(Clock::now()-start).count(); }
 const I NO_LEFT=std::numeric_limits<I>::min(),NO_RIGHT=std::numeric_limits<I>::max();
-
 struct EmptyIntervals {
     std::vector<std::map<I,I>> spans;
     EmptyIntervals(const I *strips,I count):spans(count) {
@@ -88,20 +86,16 @@ struct EmptyIntervals {
         return {left,right};
     }
 };
-
-struct WireContext { double lx,hx,ly,hy,old_span; };
-
 extern "C" TAIL_EXPORT void repair_tail(
     const L *shape,const I *cell_index,const I *templates,const I *original,
     const I *placement,const I *strips,const I *channels,const I *row_pg,
     const I *row_orientation,const I *flip_y,const I *edge_types,const I *spacing,
-    const I *net_ptr,const I *net_members,const float *fixed,
-    double maximum_rows,double edge_weight,double wire_weight,double fraction,
+    double maximum_rows,double edge_weight,double fraction,
     I *output,double *stats) {
-    // shape=[N,M,R,C,S,E,F,T,originX,originY,pitch,rowHeight].
+    // shape=[N,M,R,C,S,T,originX,originY,pitch,rowHeight].
     const I n=I(shape[0]),rows=I(shape[2]),channel_count=I(shape[3]),resources=I(shape[4]);
-    const I nets=I(shape[5]),edge_count=I(shape[7]);
-    const L ox=shape[8],oy=shape[9],pitch=shape[10],row_height=shape[11];
+    const I edge_count=I(shape[5]);
+    const L ox=shape[6],oy=shape[7],pitch=shape[8],row_height=shape[9];
     std::copy(placement,placement+4*n,output);
     auto master=[&](I cell) { return cell_index[2*cell]; };
     auto width=[&](I cell) { return templates[3*master(cell)]; };
@@ -157,17 +151,6 @@ extern "C" TAIL_EXPORT void repair_tail(
         for (I row=output[4*cell+1];row<output[4*cell+1]+height(cell);++row)
             occupants[row].insert({output[4*cell],cell});
     }
-    std::vector<std::vector<I>> cell_nets(n);
-    std::vector<I> last(n,-1);
-    for (I net=0;net<nets;++net) for (I p=net_ptr[net];p<net_ptr[net+1];++p) {
-        I cell=net_members[p];
-        if (cell<n && last[cell]!=net) { cell_nets[cell].push_back(net);last[cell]=net; }
-    }
-    stats[13]=elapsed(started);
-    auto center=[&](I cell) -> std::array<double,2> {
-        if (cell>=n) return {ox+fixed[2*(cell-n)]*pitch,oy+fixed[2*(cell-n)+1]*row_height};
-        return {ox+(output[4*cell]+width(cell)*.5)*pitch,oy+(output[4*cell+1]+height(cell)*.5)*row_height};
-    };
     auto side=[&](I cell,bool right,I row) { return edge_types[2*cell+I(right!=(orientation(cell,row)>=2))]; };
     I max_spacing=*std::max_element(spacing,spacing+edge_count*edge_count);
     auto edge_cost=[&](I cell,I x,I row) {
@@ -205,23 +188,8 @@ extern "C" TAIL_EXPORT void repair_tail(
         I cell=order[local],old_x=output[4*cell],old_row=output[4*cell+1],old_channel=output[4*cell+2];
         empty.release(channels+9*old_channel,old_x,width(cell));
         for (I row=old_row;row<old_row+height(cell);++row) occupants[row].erase({old_x,cell});
-        std::vector<WireContext> context;
-        auto old=center(cell);
-        for (I net:cell_nets[cell]) {
-            double lx=INFINITY,hx=-INFINITY,ly=INFINITY,hy=-INFINITY;
-            for (I p=net_ptr[net];p<net_ptr[net+1];++p) if (net_members[p]!=cell) {
-                auto point=center(net_members[p]);
-                lx=std::min(lx,point[0]);hx=std::max(hx,point[0]);
-                ly=std::min(ly,point[1]);hy=std::max(hy,point[1]);
-            }
-            if (std::isfinite(lx)) context.push_back({lx,hx,ly,hy,
-                std::max(hx,old[0])-std::min(lx,old[0])+std::max(hy,old[1])-std::min(ly,old[1])});
-        }
         auto cost=[&](I x,I row) {
             double result=distance(cell,x,row)+edge_weight*edge_cost(cell,x,row);
-            double cx=ox+(x+width(cell)*.5)*pitch,cy=oy+(row+height(cell)*.5)*row_height;
-            for (const auto &wire:context) result+=wire_weight*(
-                std::max(wire.hx,cx)-std::min(wire.lx,cx)+std::max(wire.hy,cy)-std::min(wire.ly,cy)-wire.old_span);
             return result;
         };
         I best_x=old_x,best_row=old_row,best_channel=old_channel;

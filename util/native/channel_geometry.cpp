@@ -3,22 +3,18 @@
 #include <array>
 #include <cstdint>
 #include <vector>
-
 #ifdef _WIN32
 #define EXPORT_FUNCTION extern "C" __declspec(dllexport)
 #else
 #define EXPORT_FUNCTION extern "C"
 #endif
-
 using Integer = int32_t;
-
 struct Span {
     Integer region;
     Integer left;
     Integer right;
     std::array<Integer, 4> resources;
 };
-
 // 输入：strips[S,3]、row_pointer[R+1]及行数。
 // 输出：调用方提供的int32[10S,9]缓冲；返回写入的通道数量。
 // 半开区间的有序交集使用双指针；每个通道保留其实际占用的物理行资源。
@@ -31,7 +27,6 @@ EXPORT_FUNCTION int64_t build_channels(const Integer *strips, const Integer *row
             spans.push_back(
                 {strips[3 * index], strips[3 * index + 1], strips[3 * index + 2], {index, -1, -1, -1}});
         }
-
         for (Integer height = 1; height <= std::min(Integer(4), rows - row); ++height) {
             for (const Span &span : spans) {
                 Integer *destination = output + 9 * channel_count;
@@ -48,7 +43,6 @@ EXPORT_FUNCTION int64_t build_channels(const Integer *strips, const Integer *row
             if (height == 4 || row + height >= rows) {
                 break;
             }
-
             std::vector<Span> intersections;
             size_t current = 0;
             Integer next = row_pointer[row + height];

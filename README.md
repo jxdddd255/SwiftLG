@@ -1,74 +1,102 @@
-# ChannelNet：混合行高标准单元合法化
+# GeoFlow-LG：混合行高标准单元合法化
 
 王梓淇（一作）、刘绵哲（二作），北京大学 VLSI CAD 课程项目。
 
-当前源码基线为 **FAST-coverage-replay-20261210**，使用 checkpoint 101400；网络结构与权重未改。CPU/GPU共用源码，仅网络推理设备不同。仓库提供输入、源码、模型权重、运行依赖和本说明；输出DEF、实验记录、图表与报告不在当前发布文件树中。
+当前版本使用几何候选、宽度流分配和约束图落位，**不使用神经网络、模型权重或 GPU**。仓库沿用早期的 `channelnet-legalizer` 名称；早期网络实现可在 Git 历史中查看。正常运行只需要 Python、NumPy 和提前编译的 C++ 工具。
 
 ## 目录
 
 ```text
-run.py                 按顺序调用各处理阶段
-input/<case>/          每个竞赛案例的四个原始输入
-util/                  Python阶段函数
-util/native/           C++实现和LEMON头文件及许可证
-requirements.txt       Python依赖
+run.py                    按顺序调用每个阶段
+config.json               当前采用的算法参数
+input/<case>/             每个案例的四个输入文件
+output/                   运行后生成 <case>.def，不提交 Git
+util/*.py                 各阶段接口及数据组织
+util/native/              C++ 实现
+util/native/vendor/       LEMON 头文件及许可证
+util/bin/                 安装时编译生成，不提交 Git
 ```
 
-`model/channelnet_101400.pt`为配套权重；`output/`和`util/bin/`由使用者运行或构建生成，不提交。
+四个输入分别是：
 
-每个输入目录包括：`tech.lef`（工艺、站点和网格），`cells_modified.lef`（单元模板、尺寸及引脚），`placed.def`（全局布局、连接、围栏和固定物体），`placement.constraints`（移动限制和工艺约束）。输入来自课程提供的ICCAD 2017数据。`fft_2_md2/placed.def`仅将VIAS声明数72改为实际记录数69，几何和连接不变。
+- `tech.lef`：工艺层、放置站点及基础网格。
+- `cells_modified.lef`：单元模板尺寸、引脚矩形、对称性及电源信息。
+- `placed.def`：全局布局位置、固定物体、围栏、固定端口及连接关系。连接原文会保留，当前算法不生成神经网络连接特征。
+- `placement.constraints`：位移上限、边缘间距及本赛题的其他放置约束。
 
-## 安装与编译
+仓库包含课程提供的 16 例 ICCAD 2017 输入。仅对 `fft_2_md2/placed.def` 做了一个文本修正：VIAS 声明数从 72 改为实际的 69；没有改变记录、几何、全局布局位置或连接。`INPUT_PROVENANCE.json` 保留输入来源及这项修正。原网盘链接已过期，不能据此声称重新核对过远端压缩包。
+
+## 安装与提前编译
+
+已验证的执行环境是 Linux x86-64。使用支持 C++14 的 g++、pthread 和 Python 3.9 或更新版本：
 
 ```bash
-python -m venv .venv
-# Linux
+python3 -m venv .venv
 source .venv/bin/activate
-# Windows PowerShell使用 .venv/Scripts/Activate.ps1
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 python util/build_native.py
 ```
 
-Windows需要Visual Studio 2022 C++工具链；Linux需要支持C++14的g++和pthread。编译只在安装时执行，正常运行不调用编译器。GPU环境请安装与驱动相容的PyTorch版本；不能直接假定旧驱动支持最新CUDA wheel。
+编译依次执行，不在算法运行时调用编译器。主落位程序使用 `-O3 -march=native -DNDEBUG`，其他工具使用 `-O2`，均不启用 `fast-math`。`-march=native` 面向构建机器的 CPU，换机器后应重新编译。
 
-仓库已包含`model/channelnet_101400.pt`，默认直接使用它；也可用`--model`指定其他兼容checkpoint。该模型SHA256为`b1f7cf1dd9dcad6db963b0b0d39b10d475a6ad3949f56b06dd10b955f63c6c93`。
+构建脚本也包含 Windows/MSVC 路径，需要 Visual Studio 的桌面 C++ 工具链；**当前精简版本尚未完成 Windows 全流程验证**，请以 Linux 路径复现。
 
-## 运行
-
-```bash
-# CPU；8线程为上限，Windows默认4线程推理以复现冻结结果
-python run.py --case des_perf_a_md2 --device cpu --threads 8 --model model/channelnet_101400.pt
-# 全部案例
-python run.py --all --device cpu --model model/channelnet_101400.pt
-# GPU只用于网络推理；原生后端仍使用CPU
-CUDA_VISIBLE_DEVICES=6 python run.py --all --device cuda:0 --model model/channelnet_101400.pt
-```
-
-将`--case`后的名称替换成自己的输入文件夹名。结果默认写到`output/<case>.def`。更换输入和输出根目录时增加`--input-root /path/to/input --output-root /path/to/output`；更换CPU推理线程用`--inference-threads 8`。Linux默认8线程推理，Windows默认4线程；浮点归约差异可能改变少量候选选择，CPU/GPU质量应分别实测。
-
-也支持四个文件直接输入：
+## 运行及替换自己的路径
 
 ```bash
-python run.py -tech_lef /path/tech.lef -cell_lef /path/cells_modified.lef -input_def /path/placed.def -placement_constraints /path/placement.constraints -output_def /path/result.def --model model/channelnet_101400.pt --device cpu
+# 单个案例；将案例名替换成 input 下自己的文件夹名称
+python run.py --case fft_2_md2
+
+# 所有案例，逐个运行；每个案例最多使用 8 个算法线程
+python run.py --all
+
+# 使用自己的输入和输出根目录
+python run.py --case my_case --input-root /path/to/input --output-root /path/to/output
 ```
 
-## 流程与函数
+最后一条命令需要把 `/path/to/input` 和 `/path/to/output` 替换成自己的目录；四个输入放在 `/path/to/input/my_case/`，结果写到 `/path/to/output/my_case.def`。输出目录会自动创建。
 
-1. `read_input`：提取四文件的几何和连接，保留DEF原文字节及字段偏移。
-2. `build_features`、`predict_channels`：构造网络特征，预测每个单元的16个候选通道和相对评分。
-3. `legalize`：约束传播、局部候选改选、源侧压缩LP选择迁出单元、剩余单元重插入，最后由LEMON求固定行和顺序下的横向位置。源侧LP并非全局单元到通道的整数指派模型。
-4. `optimize_slots`：同模板、同围栏和同实际朝向的槽位交换，降低两单元总位移并控制二者最大位移。
-5. `repair_tail`：先将少量远移单元放入更近的真实空段；对全部剩余超限单元执行一次协同重放，复用主后端和LEMON，仅当移动质量项Sam*Smm下降时采用。`tail_statistics`记录前半段，`coverage_statistics`记录后半段。
-6. `write_def`：使用输入阶段保留的内存直接改写最终位置，不重复读取DEF。
+也可以直接指定四个文件，不要求它们在同一个文件夹：
 
-LEMON按独立约束连通分量最多8线程求解，不做阶段间流水并行。输出计时从每例开始读取四文件到DEF写完关闭；仅排除跨案例共享的模型/动态库预加载、安装编译、外部独立评估和记录输出。生产流程保留求解所需的几何可行性约束与求解状态判断，不执行完整外部布局审计。
+```bash
+python run.py \
+  -tech_lef /path/to/tech.lef \
+  -cell_lef /path/to/cells_modified.lef \
+  -input_def /path/to/placed.def \
+  -placement_constraints /path/to/placement.constraints \
+  -output_def /path/to/result.def
+```
 
-默认代价系数：网络1、距离0.08、拥挤0、激活0.01、迁出0.02、迁出数量0.25、边缘间距8；长尾线长权重0。本基线不包含后续尚在探索的分阶段超限软惩罚。
+把每一个 `/path/to/...` 替换成实际文件路径。运行后的标准输出是阶段耗时和算法统计；输出 DEF 不包含这些统计。默认读取 `config.json` 中的参数，无需模型加载或设备选择。
 
-## 工作环境
+## 阶段接口与算法
 
-本地：Windows 11、Intel Core Ultra 9 185H、Python 3.12、PyTorch 2.2、NumPy 1.26、MSVC 19.44。服务器：Ubuntu 16.04、双路Xeon E5-2620 v4、GTX 1080 Ti、Python 3.9、PyTorch 1.8.1+cu101、GCC 5.4。CPU线程上限8，GPU只负责推理，不改CPU后端。
+`run_case(input_files, output_file, transport)` 接收四个文件的 `Path` 映射、一个输出 `Path` 和一次性加载的运输求解库。内部坐标以 site 列和行编号表示，模板大小为整数 site 宽度和行高；引脚几何保留半 DBU 精度。最终布局是 `int32[N,4]`，四列为横向 site、起始行、通道编号和候选排名。
 
-## 依赖
+| 阶段函数 | 目的及输入输出 |
+| --- | --- |
+| `input_io.read_input`、`prepare_design` | 一次解析四文件，保留 DEF 原文字节、放置字段偏移和供电/围栏/引脚矩形；返回设计字典。 |
+| `geometry.build_channels`、`find_candidates` | 交叉每行可放区间，得到 1–4 行高通道；并行查询各单元最近的两个兼容通道。通道表为 `int32[C,9]`，包含起始行、高度、围栏、左右端及底层资源编号。 |
+| `allocate_channels.assign` | 将单元宽度作为供应量、通道宽度作为容量，求最小费用流；局部窗口拥挤通过付费溢出边软罚。宽度流可以分到多个候选，因此还要传播成整单元选择。输出重排的候选表。 |
+| `legalize.legalize` | 约束传播、局部联动改选、源侧压缩 LP 与重插入处理冲突，再由 LEMON 求固定行和横向顺序下的位置。初始容量 LP 是松弛，不能单独保证几何无重叠；本阶段保留修复。 |
+| `optimize_slots.optimize_slots` | 兼容组内作批量槽位交换；独立组最多 8 线程，降低位移。 |
+| `repair_tail.repair_tail` | 先查询较近的真实空段，再对剩余超限单元作一次协同重放，复用主落位器。以移动质量项改善决定是否接受。 |
+| `optimize_pins.improve` | 缓存引脚接入风险，用链式动态规划联合横移，在位移、引脚遮挡和边缘间距之间权衡。 |
+| `input_io.write_def` | 在保留的原文上修改最终放置字段，只写出一次 DEF；其他字段沿用原文。 |
 
-LEMON许可证见`util/native/vendor/LICENSE`。课程输入保留来源；本项目不是OpenROAD原生合法化算法或官方竞赛评估器。
+初始候选数为 2，冲突修复可以搜索其他兼容通道，不能将本算法理解为硬限制在 Top-2。LEMON 是最小费用流库；本工程没有依赖商业 LP/MILP 软件。`config.json` 的 `initial_*` 控制宽度分配，`distance/congestion/activation/eviction*` 等控制后端修复，`excess` 控制移动超限软罚，`joint_*` 控制横移修复。它们属于不同阶段的代价，不能直接相加解释成一个全局目标。
+
+## 计时、线程与内存
+
+单例计时从首次读取四文件开始，到唯一 DEF 写完关闭为止，包含该案例的解析、准备、临时数组读写、求解、修复和序列化。安装编译、与输入无关的一次性动态库预加载、独立指标计算及记录输出不计入。没有把每个案例特有的准备移到计时之外。`--all` 顺序运行案例，各阶段只在独立工作内部最多用 8 线程，不作多案例流水线并行。
+
+正常执行不运行独立布局审计、输入哈希检查或重复解析；保留几何约束、求解器状态和读写失败传播，它们用于算法决策及避免输出不完整结果。独立合法性和软违规评估应在算法计时之外进行。
+
+测量硬件为双路 Intel Xeon E5-2620 v4（2.10 GHz，合计 16 物理核/32 逻辑核），单次算法固定使用其中 8 个物理核；Ubuntu 16.04、GCC 5.4、Python 3.9。最终流程只使用 CPU，服务器显卡不参与计算。内存上限按赛题要求为 16 GiB。
+
+## 来源和依赖
+
+- [ICCAD 2017 Problem C](https://www.iccad-contest.org/2017/Problems.html)：赛题与输入说明。
+- [LEMON](https://lemon.cs.elte.hu/trac/lemon)：最小费用流工具；随仓库保留的许可证见 `util/native/vendor/LICENSE`。
+
+本工程是课程项目的独立实现，不是 OpenROAD 原生合法化器，也不是官方评估器。仓库仅发布复现必需的输入、代码、配置与说明，不放生成布局、实验统计、论文或幻灯片。
