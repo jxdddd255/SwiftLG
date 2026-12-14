@@ -1100,7 +1100,7 @@ extern "C" TAIL_EXPORT void repair_tail(
         return price(sum,over,histogram.rbegin()->first,bad+edges,nets.length);
     };
     // Each sweep sees the placements committed by the previous sweep.
-    for (I pass=0;pass<5 && !tall_order.empty();++pass) {
+    for (I pass=0;pass<2 && !tall_order.empty();++pass) {
         const auto begin=Clock::now();
         const double before=stats[4], cost=current_price();
         for (I local:tall_order) visit(local,true);

@@ -1017,19 +1017,30 @@ FlowResult flow(const Scene &s, const std::vector<I> &lo, const std::vector<I> &
     double weight_sum=0;
     for (const auto &cell : s.cells) weight_sum += height_weights[cell.h];
     L hard = 2*(L(std::llround(s.pitch*objective_scale*weight_sum))+excess_capacity*s.cells.size())+soft_capacity_sum+1;
+    // A retained neighbor can already imply a propagated hard bound.
+    std::vector<char> needLo(s.cells.size(), 1), needHi(s.cells.size(), 1);
+    for (auto e : edges) {
+        const I a = e.first, b = e.second, w = s.cells[a].w;
+        if (lo[a] + w >= lo[b]) needLo[b] = 0;
+        if (hi[b] - w <= hi[a]) needHi[a] = 0;
+    }
     for (I i = 0; i < I(s.cells.size()); ++i) {
         I u = i + 1;
-        add(u, 0, hard, hi[i]);
-        add(0, u, hard, -lo[i]);
+        if (needHi[i]) add(u, 0, hard, hi[i]);
+        if (needLo[i]) add(0, u, hard, -lo[i]);
         L q = s.cells[i].anchor / s.pitch, f = s.cells[i].anchor % s.pitch;
         if (f < 0) {
             --q;
             f += s.pitch;
         }
-        add(0, u, L(std::llround((s.pitch-f)*objective_scale*height_weights[s.cells[i].h])), -q);
-        add(u, 0, L(std::llround((s.pitch-f)*objective_scale*height_weights[s.cells[i].h])), q);
-        add(0, u, L(std::llround(f*objective_scale*height_weights[s.cells[i].h])), -q - 1);
-        add(u, 0, L(std::llround(f*objective_scale*height_weights[s.cells[i].h])), q + 1);
+        // Outside the feasible interval a hinge is zero or linear throughout.
+        auto anchorCost = [&](L x, L capacity) {
+            if (x > lo[i]) add(0, u, capacity, -x);
+            if (x < hi[i]) add(u, 0, capacity, x);
+        };
+        const double slope = objective_scale * height_weights[s.cells[i].h];
+        anchorCost(q, L(std::llround((s.pitch - f) * slope)));
+        anchorCost(q + 1, L(std::llround(f * slope)));
         if (excess_capacity) {
             // 固定y后：超限量是x偏离[GPx-budget,GPx+budget]的凸分段线性代价。
             const double center = double(s.cells[i].anchor) / s.pitch;
@@ -1065,7 +1076,7 @@ FlowResult flow(const Scene &s, const std::vector<I> &lo, const std::vector<I> &
             ++times.spacing_arcs;
         }
     }
-    lemon::NetworkSimplex<Digraph, L, L> solver(graph);
+    lemon::NetworkSimplex<Digraph, L, L> solver(graph, false);
     times.flow_build += elapsed(start);
     start = Clock::now();
     ++times.flow_calls;
@@ -1714,19 +1725,43 @@ FlowResult finish_basic(Graph &g, bool partition = false) {
             for (I k = 0; k < oriented.cells[i].h; ++k)
                 if (g.next[i][k] >= 0)
                     latest[i] = std::min(latest[i], latest[g.next[i][k]] - oriented.cells[i].w);
+        // Past the anchor and all preferred predecessor gaps, moving left
+        // improves displacement without increasing any spacing penalty.
+        // Propagate this upper bound forward and its mirror backward.
+        auto gap = [&](I a, I b) {
+            const I right = oriented.edge_types[2*a+1], left = oriented.edge_types[2*b];
+            return oriented.edge_weight > 0 ? oriented.edge_spacing[right*oriented.edge_type_count+left] : 0;
+        };
+        std::vector<I> lower = g.earliest, upper = g.earliest;
+        for (auto it = order.rbegin(); it != order.rend(); ++it) {
+            const I i = *it;
+            const auto &cell = oriented.cells[i];
+            const I target = I(std::ceil(double(cell.anchor) / oriented.pitch));
+            upper[i] = std::min(latest[i], std::max(upper[i], target));
+            for (I k = 0; k < cell.h; ++k) {
+                const I j = g.next[i][k];
+                if (j >= 0)
+                    upper[j] = std::max(upper[j], upper[i] + cell.w + gap(i, j));
+            }
+        }
+        for (I i : order) {
+            const auto &cell = oriented.cells[i];
+            I target = std::min(latest[i], I(std::floor(double(cell.anchor) / oriented.pitch)));
+            for (I k = 0; k < cell.h; ++k) {
+                const I j = g.next[i][k];
+                if (j >= 0)
+                    target = std::min(target, lower[j] - cell.w - gap(i, j));
+            }
+            lower[i] = std::max(lower[i], target);
+        }
         auto redundant = [&](std::pair<I, I> edge) {
             const auto a = edge.first, b = edge.second;
-            I gap = 0;
-            if (oriented.edge_weight > 0) {
-                const I right_type = oriented.edge_types[2 * a + 1], left_type = oriented.edge_types[2 * b];
-                gap = oriented.edge_spacing[right_type * oriented.edge_type_count + left_type];
-            }
-            return L(latest[a]) + oriented.cells[a].w + gap <= g.earliest[b];
+            return L(upper[a]) + oriented.cells[a].w + gap(a, b) <= lower[b];
         };
         edges.erase(std::remove_if(edges.begin(), edges.end(), redundant), edges.end());
         g.times.flow_build += elapsed(start);
         I groups = 0, largest = 0;
-        return component_flow(oriented, g.earliest, latest, edges, g.times, groups, largest);
+        return component_flow(oriented, lower, upper, edges, g.times, groups, largest);
     }
     if (!partition)
         return flow(oriented, g.lower, g.upper, edges, g.times);

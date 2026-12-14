@@ -1,6 +1,6 @@
 {
-  "version": "SwiftLP-LG-20261214.2",
-  "method": "Width-flow allocation, compression LP, min-cost flow, edge reservations, cross-row refinement and pin-aware vacancy routing",
+  "version": "SwiftLP-LG-20261214.3",
+  "method": "Width-flow and compression LP, bounded min-cost flow, cross-row placement and height-aware pin repair",
   "learned_model": false,
   "initial_candidates": 2,
   "algorithm_threads": 8,

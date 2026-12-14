@@ -211,6 +211,12 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
     for (I i : order)
         weight[i] = (1 + groupWeight * severity * double(n) / (classes * hist[h(i)])) /
                     (1 + groupWeight * severity);
+    // A displacement in a small height class has a larger impact on the score.
+    // Limit the cost per repaired pin in both placement and score units.
+    auto allowance = [&](I i) {
+        const double sensitivity = severity * double(n) / (classes * hist[h(i)]);
+        return std::min<double>(repairBudget, 580.0 * weight[i] / sensitivity) * rh * bad[i];
+    };
     auto deltaD = [&](I i, Place p) { return L(std::llround(weight[i] * (dist(i, p) - d[i]))); };
     const L side = 8 * rh;
     const I nx = (cols * pt + side - 1) / side, ny = (rows + 7) / 8;
@@ -374,6 +380,27 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
         }
         return true;
     };
+    // On later sweeps revisit neighborhoods that gained or lost occupancy.
+    // One tile covers one row and roughly one row height in x.
+    const I tile = std::max<I>(1, rh / pt);
+    const I tiles = (cols + tile - 1) / tile;
+    std::vector<unsigned char> recent(size_t(rows) * tiles);
+    I pass = 0;
+    auto mark = [&](I i, Place p) {
+        for (I y = std::max(0, p.y - 1); y < std::min(rows, p.y + h(i) + 1); ++y) {
+            auto line = recent.begin() + size_t(y) * tiles;
+            std::fill(line + std::max(0, p.x / tile - 1),
+                      line + std::min(tiles, (p.x + span(i) - 1) / tile + 2), pass);
+        }
+    };
+    auto active = [&](I i) {
+        const Place p = pos[i];
+        if (recent[size_t(p.y) * tiles + (p.x + span(i)/2)/tile] + 1 >= pass)
+            return true;
+        const I x = std::max(0, std::min(cols-1, gx(i) + w(i)/2));
+        const I y = std::max(0, std::min(rows-1, gy(i)));
+        return recent[size_t(y) * tiles + x/tile] + 1 >= pass;
+    };
     auto apply = [&](I i) {
         if (best.empty()) {
             paint(i, pos[i], i);
@@ -384,6 +411,10 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             paint(a.i, pos[a.i], -1);
         for (auto a : best) {
             I j = a.i;
+            if (pass) {
+                mark(j, pos[j]);
+                mark(j, a.p);
+            }
             total += dist(j, a.p) - d[j];
             pos[j] = a.p;
             d[j] = dist(j, a.p);
@@ -507,7 +538,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                 return;
             moves.push_back({i, p});
             cost += binCost(false);
-            if (heal && cost > repairBudget * rh * bad[i])
+            if (heal && cost > allowance(i))
                 return;
             if (cost < best_cost) {
                 best_cost = cost;
@@ -851,7 +882,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             if (bestCost < 2 * rh || (bestCost < INT64_MAX && t >= 2))
                 break;
         }
-        if (bestCost > repairBudget * rh * bad[i])
+        if (bestCost > allowance(i))
             best.clear();
         apply(i);
     };
@@ -925,9 +956,9 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             eject(i, int(extendedRadius), int(extendedAttempts));
 
     vacantBits.clear();
-    for (I round = 0; round < sweeps; round++) {
+    for (pass = 1; pass <= sweeps; pass++) {
         for (I i : order)
-            if (!bad[i] && d[i] > L(minDistance * rh))
+            if (!bad[i] && d[i] > L(minDistance * rh) && active(i))
                 relocate(i, false, 2);
         slide(1);
         slide(-1);
