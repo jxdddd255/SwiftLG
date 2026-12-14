@@ -18,7 +18,8 @@ def build_native_tools():
     tools = [("reader", "reader", True), ("channel_geometry", "channel_geometry", True),
         ("nearest_channels", "nearest_channels", True), ("density_transport", "density_transport", True),
         ("legalize", "legalize", False), ("slots", "slots_memory", True),
-        ("tail_return", "tail_return", True), ("joint_pins", "joint_shared", True)]
+        ("tail_return", "tail_return", True), ("joint_pins", "joint_shared", True),
+        ("orientation_flip", "orientation_flip", True)]
     if os.name == "nt":
         vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
         installation = subprocess.check_output([str(vswhere), "-latest", "-property", "installationPath"], text=True).strip()

@@ -65,10 +65,11 @@ def read_input(input_files, working_directory):
             'row_orientations': orientations[codes], 'input_def': Path(input_files['input_def']),
             'compact_directory': directory, 'def_buffer': retained}
 
-def write_def(design, placement, output_file, working_directory):
+def write_def(design, placement, output_file, working_directory, orientations=None):
     """输入int32[N,4]布局；由内存原文直接输出DEF，关闭后释放原文。"""
     metadata = design['metadata']
-    orientations = placement_orientations(design, placement)
+    if orientations is None:
+        orientations = placement_orientations(design, placement)
     pose = np.empty((len(placement), 3), dtype=np.int64)
     pose[:, 0] = metadata['origin'][0] + placement[:, 0].astype(np.int64) * metadata['pitch_dbu']
     pose[:, 1] = metadata['origin'][1] + placement[:, 1].astype(np.int64) * metadata['row_height_dbu']
@@ -99,7 +100,9 @@ def prepare_cached(design, input_files):
     buffer = design["def_buffer"]
     design["pin_rects"] = cached_array(buffer, 0, ctypes.c_int64, 8)
     design["pin_fixed"] = cached_array(buffer, 1, ctypes.c_int64, 8)
+    design["terminals"] = cached_array(buffer, 3, ctypes.c_double, 8)
     flags = cached_array(buffer, 2, ctypes.c_int32, 1).ravel()
+    design["template_symmetry_flags"] = flags
     design["template_flip_y"] = (flags & 4) != 0
 
 def prepare_design(design, input_files):

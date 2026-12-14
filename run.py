@@ -10,23 +10,25 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 
-from util import geometry, allocate_channels, optimize_slots, optimize_pins
+from util import geometry, allocate_channels, optimize_slots, optimize_pins, flip_orientation
 from util.input_io import preload_library, read_input, prepare_design, write_def
 from util.legalize import legalize
 from util.repair_tail import repair_tail
 from util.native_tools import PARAMETERS, PROJECT_ROOT
 
 
-def preload_libraries():
+def preload_libraries(flip_repair=False):
     """Load input-independent code once; no case file is read here."""
     preload_library()
     geometry.preload()
     optimize_slots.preload()
     optimize_pins.preload(PARAMETERS["excess"])
+    if flip_repair:
+        flip_orientation.preload()
     return allocate_channels.load_library()
 
 
-def run_case(input_files, output_file, transport):
+def run_case(input_files, output_file, transport, flip_repair=False):
     """Run one case and return timings; output_file receives the only DEF.
 
     input_files maps tech_lef/cell_lef/input_def/placement_constraints to Paths.
@@ -62,6 +64,7 @@ def run_case(input_files, output_file, transport):
 
         # Use closer real gaps, then replay remaining over-limit cells.
         placement = repair_tail(design, placement, candidates, input_files, PARAMETERS["edge"])
+        placement = optimize_slots.optimize_slots(design, placement, candidates, working, by_size=True)
         replayed = time.perf_counter()
 
         # Weight normalization and exact chain DP share a physical-risk cache.
@@ -69,8 +72,16 @@ def run_case(input_files, output_file, transport):
             PARAMETERS["joint_pin"], PARAMETERS["joint_edge"])
         shifted = time.perf_counter()
 
+        # Optional native mirror scan consumes the same retained input cache.
+        final_orientations = None
+        flip_statistics = None
+        flip_finished = shifted
+        if flip_repair:
+            final_orientations, flip_statistics = flip_orientation.improve(design, placement)
+            flip_finished = time.perf_counter()
+
         # Preserve every other DEF field and release the retained buffer on close.
-        write_def(design, placement, output_file, working)
+        write_def(design, placement, output_file, working, final_orientations)
         finished = time.perf_counter()
 
     # Assemble records only after the algorithm timer has stopped.
@@ -80,8 +91,10 @@ def run_case(input_files, output_file, transport):
         geometry_seconds=channels_finished-read_finished,
         query_seconds=assigned-channels_finished,
         legalize_seconds=placed-assigned, slots_seconds=swapped-placed,
-        tail_seconds=replayed-swapped, joint_seconds=shifted-replayed,
-        write_seconds=finished-shifted, raw_files_to_def_seconds=finished-started,
+        post_slots=design["slot_statistics"], tail_seconds=replayed-swapped, joint_seconds=shifted-replayed,
+        flip_repair=flip_repair, flip_seconds=flip_finished-shifted,
+        flip_statistics=flip_statistics,
+        write_seconds=finished-flip_finished, raw_files_to_def_seconds=finished-started,
         density=assignment, backend_statistics=design["backend_statistics"],
         tail_statistics=design["tail_statistics"],
         coverage_statistics=design["coverage_statistics"], joint_pins=pin_statistics)
@@ -105,6 +118,8 @@ def main():
     parser.add_argument("-output_def", type=Path)
     parser.add_argument("--input-root", type=Path, default=PROJECT_ROOT/"input")
     parser.add_argument("--output-root", type=Path, default=PROJECT_ROOT/"output")
+    parser.add_argument("--flip-repair", choices=["off", "on"], default="off",
+                        help="Optional native fixed-position mirror repair (default: off)")
     arguments = parser.parse_args()
     jobs = []
     if arguments.input_def is not None:
@@ -122,9 +137,10 @@ def main():
     else:
         folder = arguments.input_root/arguments.case
         jobs.append((files_in(folder), arguments.output_root/(arguments.case+".def")))
-    transport = preload_libraries()
+    flip_repair = arguments.flip_repair == "on"
+    transport = preload_libraries(flip_repair)
     for inputs, output in jobs:
-        record = run_case(inputs, output, transport)
+        record = run_case(inputs, output, transport, flip_repair)
         print(json.dumps(record, ensure_ascii=False), flush=True)
 
 

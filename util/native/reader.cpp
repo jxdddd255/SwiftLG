@@ -67,6 +67,7 @@ EXPORT const void *cached_data(void *handle, int kind, size_t *size) {
     const auto &d = *static_cast<RetainedDef *>(handle);
     if (kind == 0) { *size = d.pins.size(); return d.pins.data(); }
     if (kind == 1) { *size = d.fixed.size(); return d.fixed.data(); }
+    if (kind == 3) { *size = d.terminals.size(); return d.terminals.data(); }
     *size = d.symmetry.size();
     return d.symmetry.data();
 }

@@ -1297,6 +1297,335 @@ bool reverse_pair(const Scene &s, const ChannelTable &table, const std::vector<I
     ++order_stats.tested;
     return changed;
 }
+// A tall cell and at most one neighboring single per row may change order
+// together. Each outside neighbor stays fixed. Across at most four rows the
+// small set of possible orders can be enumerated exactly.
+struct CrossStats {
+    L tested = 0, feasible = 0, accepted = 0, multiple = 0;
+    double seconds = 0;
+} cross_stats;
+
+template<class Cost> L best_site(L lo, L hi, const Cost &cost) {
+    while (lo < hi) {
+        const L mid = lo + (hi - lo) / 2;
+        if (cost(mid) <= cost(mid + 1)) hi = mid;
+        else lo = mid + 1;
+    }
+    return lo;
+}
+
+// Keep single-row order fixed while moving the tall cell towards its GP.
+// Only the single-row cells along that path are movable. For each possible
+// insertion cut, push outwards just enough to restore non-overlap.
+struct ChainStats {
+    L tested = 0, feasible = 0, accepted = 0, positions = 0, passed = 0;
+    double seconds = 0;
+} chain_stats;
+
+template<class Move, class Gap, class Vertical>
+void chain_order(const Scene &s, const Channel &span, std::vector<L> &x,
+                 std::vector<std::set<std::pair<L, I>>> &rows, I tall, bool leftward,
+                 const Move &move, const Gap &gap, const Vertical &vertical) {
+    struct Window {
+        I left = -1, right = -1;
+        L lo, hi;
+        std::vector<I> ids;
+        std::vector<L> trial, current, best;
+    };
+    std::array<Window, 4> bands;
+    const I w = s.cells[tall].w;
+    const L start = x[tall];
+    L target = std::llround(double(s.cells[tall].anchor)/s.pitch);
+    target = std::max<L>(span.left, std::min<L>(target, span.right - w));
+    if (start == target) return;
+    bool has_chain = false;
+    for (I k = 0; k < span.h; ++k) {
+        auto &b = bands[k];
+        const I resource = span.resources[k];
+        const auto &line = rows[resource];
+        auto at = line.find({start, tall}), first = at, last = std::next(at);
+        if (leftward) {
+            while (first != line.begin()) {
+                const I j = std::prev(first)->second;
+                if (s.cells[j].h > 1 || x[j] + s.cells[j].w <= target) break;
+                --first;
+            }
+            for (auto it = first; it != at; ++it) b.ids.push_back(it->second);
+        } else {
+            while (last != line.end()) {
+                const I j = last->second;
+                if (s.cells[j].h > 1 || x[j] >= target+w) break;
+                b.ids.push_back(j);
+                ++last;
+            }
+        }
+        if (first != line.begin()) b.left = std::prev(first)->second;
+        if (last != line.end()) b.right = last->second;
+        b.lo = b.left < 0 ? s.resources[resource].left : x[b.left] + s.cells[b.left].w;
+        b.hi = b.right < 0 ? s.resources[resource].right : x[b.right];
+        b.trial.resize(b.ids.size());
+        b.current.resize(b.ids.size());
+        has_chain |= b.ids.size() >= 2;
+    }
+    if (!has_chain) return;
+    ++chain_stats.tested;
+    for (I k = 0; k < span.h; ++k)
+        target = std::max(bands[k].lo, std::min(target, bands[k].hi-w));
+    const double limit = s.movement_limit * s.height;
+    const double inf = std::numeric_limits<double>::infinity();
+    const auto penalty = [&](I i, L site) {
+        const L dx = std::llabs(site*s.pitch - s.cells[i].anchor);
+        if (limit > 0 && dx > std::llabs(x[i]*s.pitch - s.cells[i].anchor)) {
+            const L dy = vertical(i);
+            if (dx+dy > limit && std::llabs(x[i]*s.pitch-s.cells[i].anchor)+dy <= limit)
+                return inf;
+        }
+        return move(i, site);
+    };
+
+    // The original cut (at start) provides the reference price. For later
+    // sites, only cells intersecting the new footprint need a choice of side.
+    L best_t = start, best_crossings = 0;
+    double best_price = inf;
+    bool possible = false;
+    const I step = leftward ? -1 : 1;
+    for (L t = start; t != target + step; t += step) {
+        ++chain_stats.positions;
+        L crossed = 0;
+        bool long_move = false;
+        double price = move(tall, t);
+        std::array<I,4> prev_left{{-1,-1,-1,-1}}, prev_right = prev_left;
+        for (I k = 0; k < span.h; ++k) {
+            auto &b = bands[k];
+            const I n = b.ids.size();
+            I lo = 0, hi = n;
+            while (lo < n && x[b.ids[lo]]+s.cells[b.ids[lo]].w <= t) ++lo;
+            while (hi > lo && x[b.ids[hi-1]] >= t+w) --hi;
+            double row_best = inf;
+            I selected_cut = -1;
+            for (I cut = lo; cut <= hi; ++cut) {
+                L end = t, begin = t+w;
+                for (I a = cut; a-- > 0;) {
+                    const I i = b.ids[a];
+                    end = b.trial[a] = std::min(x[i], end - s.cells[i].w);
+                }
+                for (I a = cut; a < n; ++a) {
+                    const I i = b.ids[a];
+                    b.trial[a] = std::max(x[i], begin);
+                    begin = b.trial[a] + s.cells[i].w;
+                }
+                if (end < b.lo || begin > b.hi) continue;
+                double value = 0.;
+                I prior = b.left;
+                L px = prior < 0 ? b.lo : x[prior];
+                for (I a = 0; a <= n; ++a) {
+                    const I idx = a - (a > cut);
+                    const I i = a == cut ? tall : b.ids[idx];
+                    const L pos = a == cut ? t : b.trial[idx];
+                    if (i != tall) value += penalty(i,pos);
+                    if (prior >= 0 && !(i == tall && a == 0 &&
+                            std::find(prev_left.begin(),prev_left.begin()+k,prior) != prev_left.begin()+k))
+                        value += gap(prior,px,i,pos);
+                    prior = i;
+                    px = pos;
+                }
+                if (b.right >= 0 && !(prior == tall &&
+                        std::find(prev_right.begin(),prev_right.begin()+k,b.right) != prev_right.begin()+k))
+                    value += gap(prior,px,b.right,x[b.right]);
+                if (value < row_best) {
+                    selected_cut = cut;
+                    row_best = value;
+                    b.current = b.trial;
+                }
+            }
+            if (selected_cut < 0) {price = inf; break;}
+            if (selected_cut == 0) prev_left[k] = b.left;
+            if (selected_cut == n) prev_right[k] = b.right;
+            const I count = leftward ? n - selected_cut : selected_cut;
+            long_move |= count >= 2;
+            crossed += count;
+            price += row_best;
+        }
+        if (long_move && std::isfinite(price)) possible = true;
+        if ((t == start || long_move) && price + 1e-7 < best_price) {
+            best_price = price;
+            best_t = t;
+            best_crossings = crossed;
+            for (I k = 0; k < span.h; ++k) bands[k].best = bands[k].current;
+        }
+    }
+    chain_stats.feasible += possible;
+    if (best_t == start) return;
+    ++chain_stats.accepted;
+    chain_stats.passed += best_crossings;
+    ++order_stats.changed;
+    for (I k = 0; k < span.h; ++k) {
+        const auto &b = bands[k];
+        auto &line = rows[span.resources[k]];
+        line.erase({start,tall});
+        line.emplace(best_t,tall);
+        for (I a = 0; a < I(b.ids.size()); ++a) {
+            const I j = b.ids[a];
+            if (b.best[a] == x[j]) continue;
+            line.erase({x[j],j});
+            x[j] = b.best[a];
+            line.emplace(x[j],j);
+        }
+    }
+    x[tall] = best_t;
+}
+
+void cross_row_order(const Scene &s, const ChannelTable &table, const std::vector<I> &selected,
+                     std::vector<L> &x, std::vector<std::set<std::pair<L, I>>> &rows,
+                     I tall, bool to_left, bool extend = false) {
+    const auto &cell = s.cells[tall];
+    const auto &span = table.all[selected[tall]];
+    const L offset = cell.anchor - x[tall] * s.pitch;
+    if (cell.h < 2 || std::llabs(offset) * 2 <= s.pitch || (offset < 0) != to_left) return;
+    struct Band {
+        I left = -1, right = -1, single = -1;
+        L lo = 0, hi = 0;
+    };
+    std::array<Band, 4> band;
+    const auto vertical = [&](I i) {
+        return std::llabs(L(table.all[selected[i]].row) * s.height + s.origin_y - s.original_xy[2*i+1]);
+    };
+    // Distances in DBU give the same slopes as the final horizontal flow.
+    const double limit = s.movement_limit * s.height;
+    const auto move = [&](I i, L at) {
+        const L dx = std::llabs(at * s.pitch - s.cells[i].anchor);
+        return height_weights[s.cells[i].h] * dx +
+            (limit > 0 ? excess_weight * std::max(0., dx + vertical(i) - limit) : 0.);
+    };
+    const auto edge = [&](I i, I right) {
+        if (s.cells[i].h == 1 && s.row_mirror[table.all[selected[i]].row]) right ^= 1;
+        return s.edge_types[2*i+right];
+    };
+    const auto gap = [&](I i, L xi, I j, L xj) {
+        const I d = s.edge_spacing[edge(i, 1)*s.edge_type_count + edge(j, 0)];
+        return s.edge_weight * s.pitch * std::max<L>(0, xi + s.cells[i].w + d - xj);
+    };
+    if (extend) {
+        chain_order(s, span, x, rows, tall, to_left, move, gap, vertical);
+        return;
+    }
+    I movable = 0;
+    L low = span.left, high = span.right - cell.w;
+    for (I k = 0; k < cell.h; ++k) {
+        auto &b = band[k];
+        const auto &line = rows[span.resources[k]];
+        const auto at = line.find({x[tall], tall});
+        auto left = at, right = std::next(at);
+        if (to_left && left != line.begin() && s.cells[std::prev(left)->second].h == 1)
+            b.single = (--left)->second;
+        if (!to_left && right != line.end() && s.cells[right->second].h == 1)
+            b.single = (right++)->second;
+        if (left != line.begin()) b.left = std::prev(left)->second;
+        if (right != line.end()) b.right = right->second;
+        const auto &strip = s.resources[span.resources[k]];
+        const L begin = b.left < 0 ? strip.left : x[b.left] + s.cells[b.left].w;
+        const L end = b.right < 0 ? strip.right : x[b.right];
+        low = std::max(low, begin);
+        high = std::min(high, end - cell.w);
+        if (b.single < 0) continue;
+        movable |= 1 << k;
+        const I j = b.single;
+        b.lo = begin;
+        b.hi = end - s.cells[j].w;
+        const double budget = limit - vertical(j);
+        if (limit > 0 && std::llabs(s.cells[j].anchor - x[j]*s.pitch) <= budget) {
+            b.lo = std::max(b.lo, L(std::ceil((s.cells[j].anchor - budget)/s.pitch)));
+            b.hi = std::min(b.hi, L(std::floor((s.cells[j].anchor + budget)/s.pitch)));
+        }
+    }
+    if (!(movable & (movable - 1))) return;
+    ++cross_stats.tested;
+    const L reach = (2*std::llabs(offset)-1)/s.pitch;
+    low = std::max(low, x[tall] + (to_left ? -reach : 1));
+    high = std::min(high, x[tall] + (to_left ? -1 : reach));
+    if (low > high) return;
+
+    // For a fixed order and tall x the single-row subproblems are independent.
+    // Their optimal costs and their sum are discrete convex in tall x.
+    using Sites = std::array<L, 4>;
+    auto score = [&](I before, L t, Sites &sites, bool original) {
+        double cost = move(tall, t);
+        I last_left = -1, last_right = -1;
+        for (I k = 0; k < cell.h; ++k) {
+            const auto &b = band[k];
+            const I j = b.single;
+            const bool first = before & (1<<k);
+            // A pair of tall neighbors can touch on several physical rows.
+            if ((j < 0 || !first) && b.left >= 0 && b.left != last_left) {
+                cost += gap(b.left, x[b.left], tall, t);
+                last_left = b.left;
+            }
+            if ((j < 0 || first) && b.right >= 0 && b.right != last_right) {
+                cost += gap(tall, t, b.right, x[b.right]);
+                last_right = b.right;
+            }
+            if (j < 0) continue;
+            const auto single_cost = [&](L a) {
+                double v = move(j, a);
+                if (first) {
+                    v += gap(j, a, tall, t);
+                    if (b.left >= 0) v += gap(b.left, x[b.left], j, a);
+                } else {
+                    v += gap(tall, t, j, a);
+                    if (b.right >= 0) v += gap(j, a, b.right, x[b.right]);
+                }
+                return v;
+            };
+            const L lo = first ? b.lo : std::max(b.lo, t + cell.w);
+            const L hi = first ? std::min(b.hi, t - s.cells[j].w) : b.hi;
+            sites[k] = original ? x[j] : best_site(lo, hi, single_cost);
+            cost += single_cost(sites[k]);
+        }
+        return cost;
+    };
+    const I old_order = to_left ? movable : 0;
+    Sites best{}, trial{};
+    double best_cost = score(old_order, x[tall], best, true);
+    L best_t = x[tall];
+    I changed = 0;
+    bool feasible = false;
+    for (I flip = movable; flip; flip = (flip - 1) & movable) {
+        I before = old_order ^ flip;
+        L lo = low, hi = high;
+        for (I k = 0; k < cell.h; ++k) {
+            const auto &b = band[k];
+            if (b.single < 0) continue;
+            if (before & (1<<k)) lo = std::max(lo, b.lo + s.cells[b.single].w);
+            else hi = std::min(hi, b.hi - cell.w);
+        }
+        if (lo > hi) continue;
+        feasible = true;
+        const L t = best_site(lo, hi, [&](L z) {return score(before, z, trial, false);});
+        const double price = score(before, t, trial, false);
+        if (price + 1e-7 < best_cost) {
+            best_cost = price;
+            best_t = t;
+            best = trial;
+            changed = flip;
+        }
+    }
+    cross_stats.feasible += feasible;
+    if (!changed) return;
+    ++cross_stats.accepted;
+    cross_stats.multiple += (changed & (changed - 1)) != 0;
+    ++order_stats.changed;
+    for (I k = 0; k < cell.h; ++k) {
+        auto &line = rows[span.resources[k]];
+        const I j = band[k].single;
+        line.erase({x[tall], tall});
+        line.emplace(best_t, tall);
+        if (j < 0) continue;
+        line.erase({x[j], j});
+        x[j] = best[k];
+        line.emplace(x[j], j);
+    }
+    x[tall] = best_t;
+}
 void refine_pair_order(const Scene &s, const ChannelTable &table, const std::vector<I> &selected,
                        std::vector<L> &x) {
     const auto began = Clock::now();
@@ -1333,6 +1662,14 @@ void refine_pair_order(const Scene &s, const ChannelTable &table, const std::vec
             neighbors.erase(std::unique(neighbors.begin(), neighbors.end()), neighbors.end());
             for (I other : neighbors)
                 reverse_pair(s, table, selected, x, rows, i, other);
+            if (c.h > 1) {
+                const auto start = Clock::now();
+                cross_row_order(s, table, selected, x, rows, i, backwards);
+                cross_stats.seconds += elapsed(start);
+                const auto prior = Clock::now();
+                cross_row_order(s, table, selected, x, rows, i, backwards, true);
+                chain_stats.seconds += elapsed(prior);
+            }
         }
     }
     order_stats.seconds += elapsed(began);
@@ -2259,6 +2596,17 @@ int main(int argc, char **argv) {
                   << ",\"event_budget_reached\":" << (count.budget ? "true" : "false")
                   << ",\"prediction_load_s\":" << prediction_load << ",\"wall_s\":" << elapsed(begin)
                   << ",\"peak_rss_bytes\":" << L(usage.ru_maxrss) * 1024
+                  << ",\"chain_order\":{\"tested\":" << chain_stats.tested
+                  << ",\"feasible\":" << chain_stats.feasible
+                  << ",\"accepted\":" << chain_stats.accepted
+                  << ",\"positions\":" << chain_stats.positions
+                  << ",\"passed\":" << chain_stats.passed
+                  << ",\"seconds\":" << chain_stats.seconds << "}"
+                  << ",\"cross_row\":{\"tested\":" << cross_stats.tested
+                  << ",\"feasible\":" << cross_stats.feasible
+                  << ",\"accepted\":" << cross_stats.accepted
+                  << ",\"multiple\":" << cross_stats.multiple
+                  << ",\"seconds\":" << cross_stats.seconds << "}"
                   << ",\"horizontal_L1_dbu\":" << result.objective
                   << ",\"capacity_sweep\":{\"feasible\":" << (sweep_stats.feasible ? "true" : "false")
                   << ",\"overloaded_resources\":" << sweep_stats.overloaded_resources

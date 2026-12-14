@@ -13,9 +13,10 @@
   "activation": 0.0425,
   "eviction": 0.005,
   "eviction_count": 0.0703125,
-  "joint_pin": 1.0,
+  "joint_pin": 4.0,
   "joint_edge": 1.0,
   "tail_fraction": 0.256,
+  "tail_wire": 0.0,
   "anchor": 0.25,
   "event_fraction": 0.5,
   "whole_rounds": 1

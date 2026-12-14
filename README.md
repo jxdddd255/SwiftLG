@@ -23,7 +23,7 @@ util/bin/                 安装时编译生成，不提交 Git
 
 - `tech.lef`：工艺层、放置站点及基础网格。
 - `cells_modified.lef`：单元模板尺寸、引脚矩形、对称性及电源信息。
-- `placed.def`：全局布局位置、固定物体、围栏、固定端口及连接关系。连接原文会保留，当前算法不生成神经网络连接特征。
+- `placed.def` 提供全局布局位置、固定物体、围栏、固定端口及连接关系。程序保留连接原文，解析线网端点供增量 HPWL 计算使用。
 - `placement.constraints`：位移上限、边缘间距及本赛题的其他放置约束。
 
 仓库包含课程提供的16例ICCAD 2017输入与18例额外输入，共34例。仅对 `fft_2_md2/placed.def` 做了一个文本修正：VIAS 声明数从 72 改为实际的 69；没有改变记录、几何、全局布局位置或连接。`INPUT_PROVENANCE.json` 保留输入来源及这项修正。
@@ -88,6 +88,10 @@ python run.py --case fft_2_md2
 # 所有案例，逐个运行；每个案例最多使用 8 个算法线程
 python run.py --all
 
+# 可选轻量翻转：默认对全部案例关闭；on启用原生8线程镜像扫描
+python run.py --case fft_2_md2 --flip-repair on
+python run.py --all --flip-repair off
+
 # 使用自己的输入和输出根目录
 python run.py --case my_case --input-root /path/to/input --output-root /path/to/output
 ```
@@ -107,19 +111,29 @@ python run.py \
 
 把每一个 `/path/to/...` 替换成实际文件路径。运行后的标准输出是阶段耗时和算法统计；输出 DEF 不包含这些统计。默认读取 `config.json` 中的参数，无需模型加载或设备选择。
 
+## 可选轻量翻转接口
+
+`--flip-repair off` 是所有运行方式的默认值，正式竞赛评测使用关闭配置。`--flip-repair on` 在联合横移完成后、唯一一次 DEF 写出之前调用已有 C++ `refine_pins` 接口，最多8线程；复用首次解析缓存的引脚、固定金属及MACRO/SITE对称性，不重新解析输入，不写中间DEF。
+
+该接口仅在固定坐标上选择合法的左右镜像，以减少被固定金属遮挡的信号引脚；开关不改变行、条带或坐标。输出记录包含 `flip_repair`、`flip_seconds` 和 `flip_statistics`。额外翻转时间纳入单例耗时。
+
+基础行朝向缓存按所选基础SITE建立，重叠的高SITE行不会覆盖它。这项代码修复始终生效，与可选引脚镜像开关独立。
+
 ## 阶段接口与算法
 
-`run_case(input_files, output_file, transport)` 接收四个文件的 `Path` 映射、一个输出 `Path` 和一次性加载的运输求解库。内部坐标以 site 列和行编号表示，模板大小为整数 site 宽度和行高；引脚几何保留半 DBU 精度。最终布局是 `int32[N,4]`，四列为横向 site、起始行、通道编号和候选排名。
+`run_case(input_files, output_file, transport, flip_repair=False)` 接收四个文件的 `Path` 映射、一个输出 `Path` 和一次性加载的运输求解库。内部坐标以 site 列和行编号表示，模板大小为整数 site 宽度和行高；引脚几何保留半 DBU 精度。最终布局是 `int32[N,4]`，四列为横向 site、起始行、通道编号和候选排名。
 
 | 阶段函数 | 目的及输入输出 |
 | --- | --- |
 | `input_io.read_input`、`prepare_design` | 一次解析四文件，保留 DEF 原文字节、放置字段偏移和供电/围栏/引脚矩形；返回设计字典。 |
 | `geometry.build_channels`、`find_candidates` | 交叉每行可放区间，得到 1–4 行高通道；并行查询各单元最近的两个兼容通道。通道表为 `int32[C,9]`，包含起始行、高度、围栏、左右端及底层资源编号。 |
 | `allocate_channels.assign` | 将单元宽度作为供应量、通道宽度作为容量，求最小费用流；局部窗口拥挤通过付费溢出边软罚。宽度流可以分到多个候选，因此还要传播成整单元选择。输出重排的候选表。 |
-| `legalize.legalize` | 约束传播、局部联动改选、源侧压缩 LP 与重插入处理冲突，再由 LEMON 求固定行和横向顺序下的位置。初始容量 LP 是松弛，不能单独保证几何无重叠；本阶段保留修复。 |
-| `optimize_slots.optimize_slots` | 兼容组内作批量槽位交换；独立组最多 8 线程，降低位移。 |
-| `repair_tail.repair_tail` | 先查询较近的真实空段，再对剩余超限单元作一次协同重放，复用主落位器。以移动质量项改善决定是否接受。 |
-| `optimize_pins.improve` | 缓存引脚接入风险，用链式动态规划联合横移，在位移、引脚遮挡和边缘间距之间权衡。 |
+| `legalize.legalize` | 通过约束传播、局部联动改选、源侧压缩 LP 和重插入处理冲突，调整共享行上的单元顺序，调用 LEMON 求解横坐标。 |
+| `optimize_slots.optimize_slots` | 在长尾处理前交换同模板槽位。独立的兼容组并行处理。 |
+| `repair_tail.repair_tail` | 查询真实空段，在周围单元协同让位的条件下试放多行高单元，并给引脚受遮挡的单行高单元补查相邻行。按位移、超限、增量 HPWL、引脚及间距代价选择方案，再对剩余超限单元执行协同重放。 |
+| `optimize_slots.optimize_slots(..., by_size=True)` | 在尺寸、围栏、供电和朝向兼容的槽位间进行第二次交换，允许不同模板互换。 |
+| `optimize_pins.improve` | 缓存行内引脚接入风险，用链式动态规划联合横移。在单行高单元间交替从左右两侧尝试相邻换序，最多四遍，无改善即停。 |
+| `flip_orientation.improve`（可选） | 原生8线程固定位置镜像；返回朝向字符串数组及计数，默认关闭。 |
 | `input_io.write_def` | 在保留的原文上修改最终放置字段，只写出一次 DEF；其他字段沿用原文。 |
 
 初始候选数为 2，冲突修复可以搜索其他兼容通道。LEMON 是最小费用流库；本工程没有依赖商业 LP/MILP 软件。`config.json` 的 `initial_*` 控制宽度分配，`distance/congestion/activation/eviction*` 等控制后端修复，`excess` 控制移动超限软罚，`joint_*` 控制横移修复。它们属于不同阶段的代价。

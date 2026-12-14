@@ -5,6 +5,7 @@
 #include <array>
 #include <chrono>
 #include <cerrno>
+#include <cctype>
 #include <cstdlib>
 #include <cmath>
 #include <cstdint>
@@ -130,6 +131,19 @@ void statement(Lexer &l, std::vector<View> &t) {
     for (auto v = l.next(); v.n && v != ";"; v = l.next())
         t.push_back(v);
 }
+// Flags shared by the cached flip interface: Y reflection=1, X reflection=4.
+I symmetry_flags(const std::vector<View> &symbols) {
+    bool x = false, y = false, rotation = false;
+    for (auto token : symbols) {
+        std::string name = token.str();
+        for (char &letter : name) letter = char(std::toupper(static_cast<unsigned char>(letter)));
+        x = x || name == "X";
+        y = y || name == "Y";
+        rotation = rotation || name == "R90";
+    }
+    if (rotation && (x || y)) x = y = true;
+    return (y ? 1 : 0) | (x ? 4 : 0);
+}
 I orient(View v) {
     const char *names[] = {"N", "FS", "FN", "S", "E", "FE", "W", "FW"};
     for (I i = 0; i < 8; ++i)
@@ -224,10 +238,12 @@ std::vector<Interval> subtract(const std::vector<Interval> &a, const std::vector
 }
 struct Master {
     View name;
+    Map<std::array<double,2>> centers;
     double width = 0, height = 0, ox = 0, oy = 0;
     I pg = -1;
     double bottom = 1e99;
-    bool mirror_y = false;
+    View site;
+    I symmetry = 0;
     std::array<std::string, 2> edge_types{{"DEFAULT", "DEFAULT"}};
 };
 struct Inst {
@@ -249,6 +265,9 @@ struct Rail {
     I y, left, right, type;
 };
 struct Data {
+    struct Connection { I net, instance; View pin; };
+    std::vector<Connection> connections;
+    Map<std::array<double,2>> ports;
     std::string def_text, lef_text, tech_text, constraint_text;
     std::vector<Master> masters;
     Map<I> master_id, region_id;
@@ -264,6 +283,7 @@ struct Data {
     std::vector<std::tuple<std::string, std::string, double>> edge_rules;
     std::vector<std::array<I, 5>> supply_rectangles;
     Map<std::array<double, 2>> sites;
+    Map<I> site_symmetry;
     Box die{};
     I dbu = 0, movable = 0, pitch = 0, height = 0, x0 = 0, y0 = 0, nrows = 0;
     double utilization = 0, max_movement = -1;
@@ -289,6 +309,7 @@ struct Data {
 #include "pin_input.inc"
 void parse_def(Data &d) {
     Lexer l(d.def_text);
+    Map<I> instances;
     std::vector<View> t;
     for (auto v = l.next(); v.n; v = l.next()) {
         if (v == "UNITS") {
@@ -312,14 +333,27 @@ void parse_def(Data &d) {
                 d.instances.reserve(count);
             }
             if (section == "NETS") {
-                // Connectivity is retained byte-for-byte in the DEF buffer.
-                // The final algorithm has no network or wire-cost consumer.
-                for (auto token = l.next(); token.n; token = l.next()) {
-                    if (token == "END" && l.peek() == "NETS") {
-                        l.next();
-                        break;
+                instances.reserve(d.instances.size());
+                for (I i=0; i<I(d.instances.size()); ++i) instances.emplace(d.instances[i].name,i);
+                d.connections.reserve(size_t(count)*3);
+                for (I net=0; l.next() != "END"; ++net) {
+                    statement(l,t);
+                    const auto start = d.connections.size();
+                    for (size_t k=1; k<t.size(); ++k) {
+                        if (t[k] == "+") {
+                            for (; k+1<t.size(); ++k)
+                                if (t[k]=="USE" && (t[k+1]=="POWER" || t[k+1]=="GROUND"))
+                                    d.connections.resize(start);
+                            break;
+                        }
+                        if (t[k]=="(" && k+3<t.size() && t[k+3]==")") {
+                            I inst = t[k+1]=="PIN" ? -1 : instances.at(t[k+1]);
+                            d.connections.push_back({net,inst,t[k+2]});
+                            k+=3;
+                        }
                     }
                 }
+                l.next();
                 continue;
             }
             while (true) {
@@ -437,6 +471,22 @@ void parse_def(Data &d) {
         }
         // All other top-level syntax is scanned but not materialized.
     };
+    // Reuse the NETS index. Processing GROUPS in declaration order preserves
+    // the last matching region even when explicit names and globs overlap.
+    if (!d.patterns.empty() && instances.empty()) {
+        instances.reserve(d.instances.size());
+        for (I i=0;i<I(d.instances.size());++i) instances.emplace(d.instances[i].name,i);
+    }
+    for (auto p : d.patterns) {
+        const View name = p.first;
+        if (std::memchr(name.p, '*', name.n) || std::memchr(name.p, '?', name.n)) {
+            for (auto &a : d.instances)
+                if (glob(a.name, name)) a.region = p.second;
+        } else {
+            auto at = instances.find(name);
+            if (at != instances.end()) d.instances[at->second].region = p.second;
+        }
+    }
 }
 void parse_tech(Data &d) {
     Lexer l(d.tech_text);
@@ -461,6 +511,7 @@ void parse_tech(Data &d) {
         } else if (v == "SITE") {
             View name = l.next();
             double w = 0, h = 0;
+            I symmetry = 0;
             for (auto a = l.next(); a.n; a = l.next()) {
                 if (a == "SIZE") {
                     statement(l, t);
@@ -468,14 +519,42 @@ void parse_tech(Data &d) {
                     h = number(t.at(2));
                 } else if (a == "SYMMETRY") {
                     statement(l, t);
+                    symmetry = symmetry_flags(t);
                 } else if (a == "END" && l.peek() == name) {
                     l.next();
                     break;
                 }
             }
-            if (w > 0 && h > 0)
+            if (w > 0 && h > 0) {
                 d.sites.emplace(name, std::array<double, 2>{w, h});
+                d.site_symmetry.emplace(name, symmetry);
+            }
         }
+}
+// Use the same x-slab partition for polygon pins as for the HPWL reference.
+template<typename Emit>
+void split_pin_polygon(const std::vector<View> &t, Emit emit) {
+    std::vector<double> x, y;
+    for (size_t k = 0; k < t.size(); k += 2) {
+        x.push_back(number(t[k]));
+        y.push_back(number(t[k+1]));
+    }
+    auto cuts = x;
+    std::sort(cuts.begin(), cuts.end());
+    cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+    std::vector<double> crossings;
+    for (size_t k = 1; k < cuts.size(); ++k) {
+        crossings.clear();
+        const double mid = (cuts[k-1] + cuts[k]) / 2;
+        for (size_t i = 0, j = x.size()-1; i < x.size(); j = i++) {
+            if (y[i] != y[j] && x[i] != x[j])
+                throw std::runtime_error("Nonorthogonal LEF pin polygon");
+            if ((x[i] < mid) != (x[j] < mid)) crossings.push_back(y[i]);
+        }
+        std::sort(crossings.begin(), crossings.end());
+        for (size_t i = 1; i < crossings.size(); i += 2)
+            emit(cuts[k-1], crossings[i-1], cuts[k], crossings[i]);
+    }
 }
 void parse_lef(Data &d) {
     Lexer l(d.lef_text);
@@ -505,16 +584,17 @@ void parse_lef(Data &d) {
                     }
                 } else if (a == "SYMMETRY") {
                     statement(l, t);
-                    if (m) for (auto option : t) {
-                        if (option == "X") m->mirror_y = true;
-                    }
+                    if (m) m->symmetry = symmetry_flags(t);
                 } else if (a == "SITE") {
                     statement(l, t);
+                    if (m) m->site = t[0];
                 } else if (a == "PROPERTY") {
                     statement(l, t);
                     if (m && t.size() >= 2 && t[0] == "LEF58_EDGETYPE") pin_edge_property(d, m, t[1]);
                 } else if (a == "PIN") {
                     View pin = l.next();
+                    double sx = 0, sy = 0;
+                    I boxes = 0;
                     const size_t first_rect = d.pin_rects.size();
                     I pg = -1;
                     View layer;
@@ -529,19 +609,25 @@ void parse_lef(Data &d) {
                             pg = use == "POWER" ? 1 : use == "GROUND" ? 0 : -1;
                         } else if (b == "LAYER") {
                             layer = l.next();
-                        } else if (b == "RECT") {
+                        } else if (b == "RECT" || b == "POLYGON") {
                             statement(l, t);
-                            double x1 = number(t[0]), y1 = number(t[1]), x2 = number(t[2]), y2 = number(t[3]);
-                            if (m && routing_layer(d, layer) >= 0) {
-                                const double scale = 2. * d.dbu;
-                                d.pin_rects.push_back({found->second, pin_id, -1, routing_layer(d, layer),
-                                    std::llround(x1 * scale), std::llround(y1 * scale),
-                                    std::llround(x2 * scale), std::llround(y2 * scale)});
-                            }
-                            if (layer == "metal1")
-                                bottom = std::min(bottom, (y1 + y2) / 2);
+                            auto add_box = [&](double x1,double y1,double x2,double y2) {
+                                sx += std::round(x1*d.dbu) + std::round(x2*d.dbu);
+                                sy += std::round(y1*d.dbu) + std::round(y2*d.dbu);
+                                ++boxes;
+                                if (m && routing_layer(d, layer) >= 0) {
+                                    const double scale = 2. * d.dbu;
+                                    d.pin_rects.push_back({found->second, pin_id, -1, routing_layer(d, layer),
+                                        std::llround(x1 * scale), std::llround(y1 * scale),
+                                        std::llround(x2 * scale), std::llround(y2 * scale)});
+                                }
+                                if (layer == "metal1") bottom = std::min(bottom, (y1 + y2) / 2);
+                            };
+                            if (b == "POLYGON") split_pin_polygon(t, add_box);
+                            else add_box(number(t[0]),number(t[1]),number(t[2]),number(t[3]));
                         }
                     }
+                    if (m && boxes) m->centers[pin] = {{sx/(2*boxes),sy/(2*boxes)}};
                     if (pg >= 0 || pin == "vdd" || pin == "vss" || pin == "VDD" || pin == "VSS")
                         d.pin_rects.resize(first_rect);
                     ++pin_id;
@@ -586,11 +672,6 @@ I floor_div(I x, I y) {
 }
 I ceil_div(I x, I y) { return -floor_div(-x, y); }
 void finalize(Data &d) {
-    for (auto &a : d.instances)
-        for (auto p : d.patterns)
-            if (glob(a.name, p.first)) {
-                a.region = p.second;
-            }
     for (auto &a : d.instances)
         if (a.region < 0)
             a.region = 0;
@@ -760,6 +841,7 @@ size_t write_data(const Data &d, const std::string &out) {
 }
 struct RetainedDef {
     std::string text;
+    std::vector<std::array<double,8>> terminals;
     std::vector<std::array<int64_t, 2>> fields;
     std::vector<std::array<int64_t, 8>> pins, fixed;
     std::vector<I> symmetry;
@@ -836,6 +918,25 @@ RetainedDef *extract_retained(const char **argv) {
           << ",\"total\":" << seconds(started, written) << "},\"teacher_inputs\":false}";
         // 实例顺序就是紧凑数组编号；偏移在首次分词时取得，不再扫描DEF。
         auto retained = new RetainedDef;
+        // Store port and initial GP coordinates in DBU and retain the local
+        // pin center so that a change of row can reflect it without reparsing.
+        retained->terminals.reserve(d.connections.size());
+        for (const auto &con : d.connections) {
+            if (con.instance < 0) {
+                const auto &p = d.ports.at(con.pin);
+                retained->terminals.push_back({double(con.net),-1.,p[0],p[1],0.,0.,0.,0.});
+            } else {
+                const auto &inst = d.instances[con.instance];
+                const auto &m = d.masters[inst.master];
+                const auto &p = m.centers.at(con.pin);
+                const double w = std::round(m.width*d.dbu), h = std::round(m.height*d.dbu);
+                const auto local = transform(p[0],p[1],inst.o);
+                const auto corner = transform(w,h,inst.o);
+                const double px = std::trunc(inst.x+local.first-std::min(0.,corner.first));
+                const double py = std::trunc(inst.y+local.second-std::min(0.,corner.second));
+                retained->terminals.push_back({double(con.net),double(inst.movable),px,py,p[0],p[1],w,h});
+            }
+        }
         retained->fields.reserve(d.movable);
         for (const auto &instance : d.instances) {
             if (!instance.fixed)
@@ -843,8 +944,11 @@ RetainedDef *extract_retained(const char **argv) {
         }
         retained->pins = std::move(d.pin_rects);
         retained->fixed = std::move(d.pin_fixed);
-        for (auto &master : d.masters)
-            retained->symmetry.push_back(int(master.mirror_y) << 2);
+        for (auto &master : d.masters) {
+            auto site = d.site_symmetry.find(master.site);
+            I site_y = site != d.site_symmetry.end() && (site->second & 1);
+            retained->symmetry.push_back(master.symmetry | (site_y ? 2 : 0));
+        }
         retained->text.swap(d.def_text);
         return retained;
 }

@@ -1,4 +1,4 @@
-"""固定条带与顺序的精确横移；消费同一输入缓存，不重新解析或写中间DEF。"""
+"""固定条带的精确横移和相邻交换，共享输入缓存。"""
 
 import ctypes
 import os
@@ -29,7 +29,7 @@ def preload(excess_weight):
 
 
 def improve(design, placement, candidates, pin_weight, edge_weight):
-    """输入N×4格点布局，输出新布局和计数/耗时；保持行、条带、朝向及左右顺序。"""
+    """输入N×4格点布局，输出新布局和计数/耗时。保持行、条带和朝向。"""
     started = time.perf_counter()
     arrays = design["arrays"]
     metadata = design["metadata"]
@@ -60,7 +60,7 @@ def improve(design, placement, candidates, pin_weight, edge_weight):
     spacing = np.load(directory / "edge_spacing.npy", allow_pickle=False)
     pins, fixed = design["pin_rects"], design["pin_fixed"]
     positions = np.empty(len(cells), np.int64)
-    statistics = np.zeros(7, np.int64)
+    statistics = np.zeros(10, np.int64)
     native_times = np.zeros(7, np.float64)
     packed = time.perf_counter()
     limit = metadata["maximum_movement_rows"]
@@ -75,13 +75,14 @@ def improve(design, placement, candidates, pin_weight, edge_weight):
     result = placement.copy()
     result[:, 0] = positions
     names = ("single_seed_pins", "single_new_pins", "shifted_cells", "improved_chains",
-             "objective_reduction_half_dbu", "dp_states", "fixed_tall_pins")
+             "objective_reduction_half_dbu", "dp_states", "fixed_tall_pins",
+             "adjacent_exchanges", "resolved_by_exchange", "motion_only_exchanges")
     measured = dict(zip(names, statistics.tolist()))
     measured.update(seconds=time.perf_counter() - started, packing_seconds=packed-started,
-                    pin_weight=int(native_times[3]), edge_weight=int(native_times[4]))
+                    pin_weight=float(native_times[3]), edge_weight=int(native_times[4]))
     measured["normalization"] = dict(S_am_seed=float(sam),seed_pins=int(native_times[0]),
         cells=len(cells),single_height_cells=int(np.count_nonzero(height==1)),
-        continuous_weight=float(native_times[1]),applied_weight=int(native_times[2]),
+        continuous_weight=float(native_times[1]),applied_weight=float(native_times[2]),
         risk_seconds=float(native_times[5]),scale_seconds=normalized-started+float(native_times[5]),
         proxy="Sam*(1+Nv/N), pin-only Sv estimate; excludes HPWL and max-movement derivatives")
     measured["seconds"] = time.perf_counter()-started-measured["normalization"]["scale_seconds"]

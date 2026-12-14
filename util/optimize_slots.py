@@ -21,10 +21,10 @@ def preload():
     FUNCTION.restype = None
 
 
-def optimize_slots(design, placement, candidates, working_directory):
+def optimize_slots(design, placement, candidates, working_directory, by_size=False):
     """Input int32[N,4] placement and cached design; return the same placement format.
 
-    Groups retain identical master, fence and actual orientation. Each independent
+    The last pass groups compatible dimensions and supply classes. Each independent
     group uses the original two passes and strict displacement acceptance rule.
     All input-dependent packing and computation remain within the case timer.
     """
@@ -39,7 +39,21 @@ def optimize_slots(design, placement, candidates, working_directory):
     slots = np.empty((len(placement), 2), dtype=np.int64)
     slots[:, 0] = metadata["origin"][0] + placement[:, 0].astype(np.int64) * metadata["pitch_dbu"]
     slots[:, 1] = metadata["origin"][1] + placement[:, 1].astype(np.int64) * metadata["row_height_dbu"]
-    cell_index = np.ascontiguousarray(arrays["cell_index"], dtype=np.int32)
+    if by_size:
+        # Keep an actual master for downstream pin, edge and net calculations.
+        # Here the slot index only needs the geometry and admissible rail patterns.
+        cell_index = np.array(arrays["cell_index"], dtype=np.int32, order="C", copy=True)
+        classes = {}
+        labels = []
+        for (width, height, power), can_flip in zip(arrays["templates"], design["template_flip_y"]):
+            key = (width, height, power, bool(can_flip))
+            labels.append(classes.setdefault(key, len(classes)))
+        masters = cell_index[:, 0]
+        can_flip = np.asarray(design["template_flip_y"], dtype=bool)[masters]
+        orientations[can_flip] &= 2
+        cell_index[:, 0] = np.asarray(labels, dtype=np.int32)[masters]
+    else:
+        cell_index = np.ascontiguousarray(arrays["cell_index"], dtype=np.int32)
     assignment = np.empty(len(placement), dtype=np.int32)
     measured = np.zeros(7, dtype=np.float64)
     limit = metadata["maximum_movement_rows"] * metadata["row_height_dbu"]

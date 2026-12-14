@@ -1,5 +1,5 @@
 #include "cxx14_compat.hpp"
-// 固定行、顺序及高单元，联合优化单行链的横坐标。
+// 固定行和多行高单元，先按现有顺序横移，再尝试相邻交换。
 // 非凸引脚/间距计数用精确格点DP；可行前驱用前缀最小值与单调队列。
 #include "pin_geometry.hpp"
 #include <deque>
@@ -13,15 +13,24 @@ constexpr L infinity = INT64_MAX / 8;
 template <typename Risk, typename Gap>
 void optimize_chain(const Cell *cells, std::vector<PositionWindow> &chain, int left_barrier,
                     int right_barrier, Risk risk, Gap gap, L *positions, L ox, L oy,
-                    L pitch, L rh, L limit, int pin_weight, int edge_weight, L *stats) {
+                    L pitch, L rh, L limit, L pin_price, int edge_weight, L *stats) {
     if (chain.empty()) return;
+    // Keep the seed feasible. A cell inside its displacement budget stays
+    // inside, and an existing violation can only keep or reduce its distance.
+    for (auto &w : chain) {
+        const Cell &c=cells[w.id];
+        const L dy=std::abs(oy+c.row*rh-c.gy);
+        const L radius=std::max(limit-dy,std::abs(ox+c.x*pitch-c.gx));
+        w.low=std::max(w.low,-floor_div(ox-c.gx+radius,pitch));
+        w.high=std::min(w.high,floor_div(c.gx-ox+radius,pitch));
+    }
     for (size_t i = 1; i < chain.size(); ++i)
         chain[i].low = std::max(chain[i].low, chain[i-1].low + cells[chain[i-1].id].width);
     for (size_t i = chain.size()-1; i > 0; --i)
         chain[i-1].high = std::min(chain[i-1].high, chain[i].high - cells[chain[i-1].id].width);
     auto unary = [&](const Cell &c, L x) {
         L distance = std::abs(ox + x*pitch - c.gx) + std::abs(oy + c.row*rh - c.gy);
-        return L(std::llround(height_weights[c.height]*distance)) + L(std::llround(joint_excess_weight*std::max(L(0), distance-limit))) + L(pin_weight)*rh*risk(c, x);
+        return L(std::llround(height_weights[c.height]*distance)) + L(std::llround(joint_excess_weight*std::max(L(0), distance-limit))) + pin_price*risk(c, x);
     };
     L edge_price = L(edge_weight)*rh;
     auto pair_cost = [&](int a, L ax, int b, L bx) -> L {
@@ -115,7 +124,7 @@ void optimize_chain(const Cell *cells, std::vector<PositionWindow> &chain, int l
 // stats: 单行初始引脚、单行新引脚、横移数、改进链数、目标减少、DP状态、固定高单元引脚。
 EXPORT void joint_shared(Cell *cells, int n, const L *pins, int np, const L *fixed, int nf,
                         const int *edge_types, const int *spacing, int types, int masters, int rows,
-                        L ox, L oy, L pitch, L rh, double limit_rows, int pin_weight,
+                        L ox, L oy, L pitch, L rh, double limit_rows, int,
                         int edge_weight, L *positions, L *stats, double sam,
                         double pin_factor, double edge_factor, const double *weights, double *measured) {
     auto stage_start = std::chrono::steady_clock::now();
@@ -168,13 +177,14 @@ EXPORT void joint_shared(Cell *cells, int n, const L *pins, int np, const L *fix
     for (int i=0; i<n; ++i) singles+=cells[i].height==1;
     double alpha=4*singles/double(n)*sam/(1+seed/double(n));
     int scale=int(std::nearbyint(alpha));
-    pin_weight=int(std::nearbyint(scale*pin_factor));
+    // Preserve fractional pin costs until converting to the DP half-DBU unit.
+    const L pin_price=L(std::nearbyint(alpha*pin_factor*rh));
     edge_weight=int(std::nearbyint(scale*edge_factor));
     auto seed_finished=std::chrono::steady_clock::now();
-    measured[0]=seed; measured[1]=alpha; measured[2]=scale;
-    measured[3]=pin_weight; measured[4]=edge_weight;
+    measured[0]=seed; measured[1]=alpha; measured[2]=double(pin_price)/rh;
+    measured[3]=double(pin_price)/rh; measured[4]=edge_weight;
     measured[5]=std::chrono::duration<double>(seed_finished-stage_start).count();
-    std::vector<std::array<L, 7>> row_stats(rows);
+    std::vector<std::array<L, 10>> row_stats(rows);
     std::atomic<int> next_row{0};
     auto work = [&]() {
         for (int y = next_row.fetch_add(1); y < rows; y = next_row.fetch_add(1)) {
@@ -192,7 +202,7 @@ EXPORT void joint_shared(Cell *cells, int n, const L *pins, int np, const L *fix
                 if (right_barrier >= 0)
                     for (auto &w : chain) w.high = std::min(w.high, cells[right_barrier].x-cells[w.id].width);
                 optimize_chain(cells, chain, left_barrier, right_barrier, risk, gap, positions,
-                    ox, oy, pitch, rh, L(std::llround(limit_rows*rh)), pin_weight, edge_weight, row_stats[y].data());
+                    ox, oy, pitch, rh, L(std::llround(limit_rows*rh)), pin_price, edge_weight, row_stats[y].data());
                 chain.clear();
             };
             for (int id : ids) {
@@ -208,6 +218,61 @@ EXPORT void joint_shared(Cell *cells, int n, const L *pins, int np, const L *fix
                 }
             }
             flush(-1);
+            auto &st=row_stats[y];
+            // The two outer endpoints stay fixed, so only three gaps can change.
+            const L limit=L(std::llround(limit_rows*rh));
+            auto displacement=[&](int i,L x) {
+                return std::abs(ox+x*pitch-cells[i].gx)+std::abs(oy+y*rh-cells[i].gy);
+            };
+            // An exchange can expose new neighbors on either side.
+            // Alternate direction and stop after a stationary sweep.
+            for (int pass=0;pass<4;++pass) {
+                const L prior=st[7];
+                for (size_t step=1;step<ids.size();++step) {
+                    const size_t k=(pass&1) ? ids.size()-step : step;
+                    const int a=ids[k-1],b=ids[k];
+                    if (cells[a].height!=1 || cells[b].height!=1) continue;
+                    const L x=positions[a], z=positions[b], end=z+cells[b].width;
+                    const L u=end-cells[a].width;
+                    if (u>cells[a].right || x<cells[b].left) continue;
+                    const L da=displacement(a,x), db=displacement(b,z);
+                    const L na=displacement(a,u), nb=displacement(b,x);
+                    if (na>std::max(da,limit) || nb>std::max(db,limit)) continue;
+                    const bool shorter=na+nb<da+db && std::max(na,nb)<=std::max(da,db);
+                    if (!shorter && !st[1]) continue;
+                    const int pins=risk(cells[a],x)+risk(cells[b],z);
+                    if (!pins && !shorter) continue;
+                    const int gain=pins-risk(cells[a],u)-risk(cells[b],x);
+                    if (gain<0 || (!gain && !shorter)) continue;
+                    auto bad_edges=[&](int left,int right) {
+                        int count=z-x-cells[a].width<gap(left,right);
+                        if (k>1) {
+                            const int i=ids[k-2];
+                            count+=x-positions[i]-cells[i].width<gap(i,left);
+                        }
+                        if (k+1<ids.size()) count+=positions[ids[k+1]]-end<gap(right,ids[k+1]);
+                        return count;
+                    };
+                    auto cost=[&](L d) {
+                        return L(std::llround(height_weights[1]*d))
+                             + L(std::llround(joint_excess_weight*std::max(L(0),d-limit)));
+                    };
+                    const int fewer_edges=bad_edges(a,b)-bad_edges(b,a);
+                    if (!gain && fewer_edges!=0) continue;
+                    const L saving=pin_price*gain+rh*edge_weight*fewer_edges
+                                  +cost(da)+cost(db)-cost(na)-cost(nb);
+                    if (saving<=0) continue;
+                    st[1]-=gain;
+                    st[2]+=(u!=cells[a].x)+(x!=cells[b].x)-(x!=cells[a].x)-(z!=cells[b].x);
+                    st[4]+=saving;
+                    ++st[7]; st[8]+=gain;
+                    st[9]+=gain==0;
+                    positions[a]=u;
+                    positions[b]=x;
+                    std::swap(ids[k-1],ids[k]);
+                }
+                if (st[7]==prior) break;
+            }
         }
     };
     std::vector<std::thread> workers;
@@ -216,5 +281,5 @@ EXPORT void joint_shared(Cell *cells, int n, const L *pins, int np, const L *fix
     for (auto &worker : workers) worker.join();
     measured[6]=std::chrono::duration<double>(std::chrono::steady_clock::now()-seed_finished).count();
     for (const auto &row : row_stats)
-        for (int k = 0; k < 7; ++k) stats[k] += row[k];
+        for (int k = 0; k < 10; ++k) stats[k] += row[k];
 }

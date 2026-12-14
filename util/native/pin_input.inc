@@ -89,6 +89,7 @@ void pin_read_port(Data &d, const std::vector<View> &t) {
                                 Box{integer(t[j + 1]), integer(t[j + 2]), integer(t[j + 5]), integer(t[j + 6])});
         }
     }
+    double lx=1e99, ly=1e99, ux=-1e99, uy=-1e99;
     for (const auto &entry : shapes) {
         auto layer = std::get<0>(entry);
         auto position = positions[std::get<1>(entry)];
@@ -96,11 +97,16 @@ void pin_read_port(Data &d, const std::vector<View> &t) {
         auto rect = std::get<2>(entry);
         auto a = transform(rect[0], rect[1], position.orientation);
         auto b = transform(rect[2], rect[3], position.orientation);
+        lx=std::min(lx,position.x+std::min(a.first,b.first));
+        ly=std::min(ly,position.y+std::min(a.second,b.second));
+        ux=std::max(ux,position.x+std::max(a.first,b.first));
+        uy=std::max(uy,position.y+std::max(a.second,b.second));
         pin_add_fixed(d, 2, layer, {2LL * int64_t(std::min(a.first, b.first) + position.x),
                                    2LL * int64_t(std::min(a.second, b.second) + position.y),
                                    2LL * int64_t(std::max(a.first, b.first) + position.x),
                                    2LL * int64_t(std::max(a.second, b.second) + position.y)});
     }
+    if (!shapes.empty()) d.ports[t[0]]={{(lx+ux)*.5,(ly+uy)*.5}};
 }
 void pin_edge_property(Data &d, Master *master, View value) {
     if (!value.n || value.p[0] != '"') return;
