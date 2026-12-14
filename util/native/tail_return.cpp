@@ -14,6 +14,7 @@ using I=int32_t;
 using L=int64_t;
 using Clock=std::chrono::steady_clock;
 #include "net_boxes.hpp"
+#include "active_edges.hpp"
 // 与std::clamp等价，兼容远端GCC5的C++14标准库。
 I clamp_site(I value,I lower,I upper) { return std::min(std::max(value,lower),upper); }
 #ifdef _WIN32
@@ -508,7 +509,8 @@ extern "C" TAIL_EXPORT void repair_tail(
         }
     }
     auto side=[&](I cell,bool right,I row) { return edge_types[2*cell+I(right!=(orientation(cell,row)>=2))]; };
-    I max_spacing=*std::max_element(spacing,spacing+edge_count*edge_count);
+    const I max_spacing=*std::max_element(spacing,spacing+edge_count*edge_count);
+    const bool active=max_spacing && active_spacing(n,edge_types,edge_count,spacing);
     using Pair=std::pair<I,I>;
     auto violates=[&](I a,I x,I y,I b,I u,I v) {
         const I required=spacing[side(a,true,y)*edge_count+side(b,false,v)];
@@ -519,7 +521,7 @@ extern "C" TAIL_EXPORT void repair_tail(
         std::sort(p.begin(),p.end());
         return I(std::unique(p.begin(),p.end())-p.begin());
     };
-    if (max_spacing) for (const auto &line:occupants) {
+    if (active) for (const auto &line:occupants) {
         I last=-1;
         for (auto a:line) {
             const I i=a.second;
@@ -534,7 +536,7 @@ extern "C" TAIL_EXPORT void repair_tail(
     // The target has been removed from the row set. Account for the old
     // and new neighbor pairs of the entire contiguous insertion window.
     auto edge_delta=[&](const std::vector<Change> &moves) {
-        if (!max_spacing) return 0;
+        if (!active) return 0;
         const Change &m=moves.front();
         lost.clear(); gained.clear();
         for (I y=m.y;y<m.y+height(m.id);++y) {
@@ -741,7 +743,7 @@ extern "C" TAIL_EXPORT void repair_tail(
             // Marginal spacing change of inserting a single in a vacant gap.
             // Neighbor coordinates in the index include earlier trial moves.
             auto single_edges=[&](Change p) {
-                if (!max_spacing) return 0;
+                if (!active) return 0;
                 const auto &line=occupants[p.y];
                 auto b=line.lower_bound({p.x,-1});
                 auto bottom=[&](I i) {
@@ -889,7 +891,7 @@ extern "C" TAIL_EXPORT void repair_tail(
                         lost.emplace_back(i,j);
                     if (row<y || row>=y+height(cell) || split[row-y]!=Pair{i,j}) after_edge(i,j);
                 };
-                if (max_spacing) {
+                if (active) {
                     for (I row=y;row<y+height(cell);++row) {
                         auto cut=split[row-y];
                         account(row,cut.first,cut.second);
@@ -1044,7 +1046,7 @@ extern "C" TAIL_EXPORT void repair_tail(
                 ++stats[54];
                 // Internal gaps stay fixed. Count changing boundary pairs once.
                 lost.clear(); gained.clear();
-                if (max_spacing) for (auto p:plan) {
+                if (active) for (auto p:plan) {
                     auto boundary=[&](Change a,Change b) {
                         if (moving[a.id] && moving[b.id]) return;
                         if (violates(a.id,a.x,a.y,b.id,b.x,b.y)) lost.emplace_back(a.id,b.id);

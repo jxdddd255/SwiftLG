@@ -7,8 +7,8 @@ import subprocess
 def build_native_tools():
     """Input util/native sources and vendored LEMON; output util/bin tools.
 
-    Main placement uses O3/native on Linux; the retained memory kernels keep
-    their verified O2 builds. Compilation runs sequentially to limit resources.
+    Linux uses O3/native for placement, tail replay and row refinement.
+    Other kernels use O2. Compilation runs sequentially to limit resources.
     """
     utility = Path(__file__).resolve().parent
     source = utility / "native"
@@ -19,7 +19,7 @@ def build_native_tools():
         ("nearest_channels", "nearest_channels", True), ("density_transport", "density_transport", True),
         ("legalize", "legalize", False), ("slots", "slots_memory", True),
         ("tail_return", "tail_return", True), ("joint_pins", "joint_shared", True),
-        ("orientation_flip", "orientation_flip", True)]
+        ("orientation_flip", "orientation_flip", True), ("row_refine", "row_refine", True)]
     if os.name == "nt":
         vswhere = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
         installation = subprocess.check_output([str(vswhere), "-latest", "-property", "installationPath"], text=True).strip()
@@ -44,7 +44,7 @@ def build_native_tools():
                 output = binary / ("lib" + target + ".so")
             command = ["g++", "-O2", "-std=c++14", "-pthread", "-DLEMON_ONLY_TEMPLATES",
                 "-I" + str(source / "vendor"), "-include", str(source / "cxx14_compat.hpp")]
-            if name == "legalize":
+            if name in ("legalize", "row_refine", "tail_return"):
                 command[1] = "-O3"
                 command.extend(["-march=native", "-DNDEBUG"])
             if shared:

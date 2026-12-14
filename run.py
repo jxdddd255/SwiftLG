@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 
-from util import geometry, allocate_channels, optimize_slots, optimize_pins, flip_orientation
+from util import geometry, allocate_channels, optimize_slots, optimize_pins, flip_orientation, local_rows
 from util.input_io import preload_library, read_input, prepare_design, write_def
 from util.legalize import legalize
 from util.repair_tail import repair_tail
@@ -23,6 +23,7 @@ def preload_libraries(flip_repair=False):
     geometry.preload()
     optimize_slots.preload()
     optimize_pins.preload(PARAMETERS["excess"])
+    local_rows.preload()
     if flip_repair:
         flip_orientation.preload()
     return allocate_channels.load_library()
@@ -71,11 +72,15 @@ def run_case(input_files, output_file, transport, flip_repair=False):
         placement, pin_statistics = optimize_pins.improve(design, placement, candidates,
             PARAMETERS["joint_pin"], PARAMETERS["joint_edge"])
         shifted = time.perf_counter()
+        row_config = PARAMETERS["row_refinement"]
+        placement, row_detail = local_rows.refine(design, placement, candidates,
+            [row_config[k] for k in ("pin", "edge", "wire", "density", "passes", "radius", "max_push")])
+        refined = time.perf_counter()
 
         # Optional native mirror scan consumes the same retained input cache.
         final_orientations = None
         flip_statistics = None
-        flip_finished = shifted
+        flip_finished = refined
         if flip_repair:
             final_orientations, flip_statistics = flip_orientation.improve(design, placement)
             flip_finished = time.perf_counter()
@@ -92,7 +97,10 @@ def run_case(input_files, output_file, transport, flip_repair=False):
         query_seconds=assigned-channels_finished,
         legalize_seconds=placed-assigned, slots_seconds=swapped-placed,
         post_slots=design["slot_statistics"], tail_seconds=replayed-swapped, joint_seconds=shifted-replayed,
-        flip_repair=flip_repair, flip_seconds=flip_finished-shifted,
+        row_refinement_seconds=refined-shifted,
+        row_refinement=dict(pins_before=int(row_detail[0]), pins_after=int(row_detail[1]),
+            edge_delta=int(row_detail[8]), accepted=row_detail[15:18].astype(int).tolist()),
+        flip_repair=flip_repair, flip_seconds=flip_finished-refined,
         flip_statistics=flip_statistics,
         write_seconds=finished-flip_finished, raw_files_to_def_seconds=finished-started,
         density=assignment, backend_statistics=design["backend_statistics"],

@@ -1,10 +1,10 @@
 {
-  "version": "GeoFlow-LG-20261212",
-  "method": "geometric candidates, width-flow propagation, repaired placement and pin-aware shift",
+  "version": "SwiftLP-LG-20261214",
+  "method": "Geometric candidates, width-flow propagation, conflict repair, min-cost flow, joint horizontal shifts and cross-row refinement",
   "learned_model": false,
   "initial_candidates": 2,
   "algorithm_threads": 8,
   "platform": "Linux x86-64",
-  "compiler": "GCC C++14; main O3/native, other kernels O2",
+  "compiler": "GCC C++14, legalize, tail_return and row_refine O3/native, other kernels O2",
   "timing": "first case-specific file read to sole DEF close; installation/preload and external evaluation excluded"
 }
