@@ -1,0 +1,206 @@
+{
+  "cases": [
+    {
+      "case": "asap7_ethmac_mbff",
+      "upstream_urls": [
+        "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/58710a4b342a6f8b3e4b1a87b51def0e2121bcc6/flow/designs/src/ethmac"
+      ],
+      "input_construction": "Ethernet MAC RTL经Yosys综合、ASAP7多位触发器聚类后生成GP。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=552"
+      ]
+    },
+    {
+      "case": "asap7_jpeg_mbff",
+      "upstream_urls": [
+        "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/58710a4b342a6f8b3e4b1a87b51def0e2121bcc6/flow/designs/src/jpeg"
+      ],
+      "input_construction": "JPEG RTL经Yosys综合、ASAP7多位触发器聚类后生成GP。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=490"
+      ]
+    },
+    {
+      "case": "asap7_mpeg2_idct_mbff",
+      "upstream_urls": [
+        "https://github.com/OldRepoPreservation/mpeg2fpga/blob/2d51ffc21d5a8372cbfaa6be9dfde4a5b863245a/rtl/mpeg2/idct.v"
+      ],
+      "input_construction": "提取MPEG-2 IDCT模块，在ASAP7上生成含1/2/4行高单元的GP。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=487"
+      ]
+    },
+    {
+      "case": "asap7_picorv32_mbff",
+      "upstream_urls": [
+        "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/58710a4b342a6f8b3e4b1a87b51def0e2121bcc6/flow/designs/src/picorv32"
+      ],
+      "input_construction": "PicoRV32 RTL经Yosys综合、ASAP7多位触发器聚类后生成GP。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=298"
+      ]
+    },
+    {
+      "case": "asap7_tage_update_mbff",
+      "upstream_urls": [
+        "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/58710a4b342a6f8b3e4b1a87b51def0e2121bcc6/flow/designs/asap7/tage_update"
+      ],
+      "input_construction": "TAGE medium配置在ASAP7上重建GP，保留固定宏。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=1424"
+      ]
+    },
+    {
+      "case": "chiplet_noc_pd3_v1",
+      "upstream_urls": [
+        "https://github.com/SriKondapaturi/upf-multivoltage-chiplet-soc"
+      ],
+      "input_construction": "沿用多电压Chiplet SoC门级设计，在Nangate45上重建GP，保留三个围栏。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=427"
+      ]
+    },
+    {
+      "case": "dynamic_node_asap7_mbff_pg",
+      "upstream_urls": [
+        "https://github.com/PrincetonUniversity/OPDB/tree/c623b6e3fb67fc8931f6f3208fb58ca7b8dacb33",
+        "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/tree/0a50d3f18e509052c9fc29a717d82c33e21db406/flow/designs/src/dynamic_node"
+      ],
+      "input_construction": "经ORFS使用OPDB Dynamic Node RTL，在ASAP7上重建GP及M1供电条带。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=189"
+      ]
+    },
+    {
+      "case": "ihp130_croc_mbff",
+      "upstream_urls": [
+        "https://github.com/pulp-platform/croc/tree/e9a7744a115869db338876a47eb3924217e08d43"
+      ],
+      "input_construction": "PULP Croc的IHP130/EZ130流程经多位触发器聚类后重新生成GP。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=532"
+      ]
+    },
+    {
+      "case": "ispd15_des_perf_a_4f",
+      "upstream_urls": [
+        "https://www.ispd.cc/contests/15/web/downloads.html"
+      ],
+      "input_construction": "由ISPD 2015 mgc_des_perf_a物理输入和归档GP构造，保留四个围栏。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=450"
+      ]
+    },
+    {
+      "case": "ispd15_des_perf_b_12f",
+      "upstream_urls": [
+        "https://www.ispd.cc/contests/15/web/downloads.html"
+      ],
+      "input_construction": "由ISPD 2015 mgc_des_perf_b物理输入和归档GP构造，保留十二个围栏。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=300"
+      ]
+    },
+    {
+      "case": "ispd15_matrix_mult_b_3f",
+      "upstream_urls": [
+        "https://www.ispd.cc/contests/15/web/downloads.html"
+      ],
+      "input_construction": "由ISPD 2015 mgc_matrix_mult_b物理输入和归档GP构造，保留三个围栏。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=750"
+      ]
+    },
+    {
+      "case": "ispd19_test5_3f",
+      "upstream_urls": [
+        "https://www.ispd.cc/contests/19/",
+        "https://www.ispd.cc/contests/19/benchmarks/ispd19_test5.tgz"
+      ],
+      "input_construction": "由ISPD 2019 test5构造GP，保留三个围栏并补齐同源供电LEF信息。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=451"
+      ]
+    },
+    {
+      "case": "litedram_asap7_mbff_pg",
+      "upstream_urls": [
+        "https://github.com/VLSIDA/HighTide/tree/6a2b3b4237451765936318a5561d076574444fa9/designs/src/litedram"
+      ],
+      "input_construction": "LiteDRAM控制器RTL在ASAP7上构建整片GP及供电布局。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=246"
+      ]
+    },
+    {
+      "case": "openfasoc_tempsense_1f",
+      "upstream_urls": [
+        "https://github.com/idea-fasoc/OpenFASOC/tree/main/openfasoc/generators/temp-sense-gen",
+        "https://openfasoc.readthedocs.io/en/latest/flow-tempsense.html"
+      ],
+      "input_construction": "按OpenFASoC温度传感器生成器配置构建Sky130HD网表与GP，编码电压域围栏。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=53"
+      ]
+    },
+    {
+      "case": "openroad_upf_dual_aes",
+      "upstream_urls": [
+        "https://github.com/The-OpenROAD-Project/OpenROAD/blob/da6ac25647d2da4f8165aa5e09bb8f46814caaae/test/upf_aes.tcl"
+      ],
+      "input_construction": "沿用OpenROAD的AES网表与双电源域配置，在Sky130HD上重建GP。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=1020"
+      ]
+    },
+    {
+      "case": "openroad_upf_dual_spm",
+      "upstream_urls": [
+        "https://github.com/The-OpenROAD-Project/OpenROAD/tree/da6ac25647d2da4f8165aa5e09bb8f46814caaae"
+      ],
+      "input_construction": "沿用OpenROAD region01物理配置与双电源域，保留固定对象并恢复归档GP。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=319"
+      ]
+    },
+    {
+      "case": "sha3_asap7_mbff_pg",
+      "upstream_urls": [
+        "https://github.com/freecores/sha3/tree/c25a5befc75e8f8392fdbff040165428b2f54bfd/high_throughput_core"
+      ],
+      "input_construction": "SHA-3 high_throughput_core在ASAP7上构建整片GP及供电布局。",
+      "explicit_defaults": [
+        "maximum_utilization=100",
+        "maximum_movement=261"
+      ]
+    },
+    {
+      "case": "so3_vga_l3",
+      "upstream_urls": [
+        "https://github.com/RoaLogic/vga_lcd",
+        "https://github.com/ckchengucsd/SO3-Cell"
+      ],
+      "input_construction": "使用RoaLogic VGA/LCD RTL与SO3-Cell L3物理库构建GP。",
+      "explicit_defaults": [
+        "maximum_movement=486"
+      ]
+    }
+  ],
+  "source_document": "V7_Data34_18_Case_Provenance.docx"
+}

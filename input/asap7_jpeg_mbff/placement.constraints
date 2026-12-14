@@ -1,0 +1,3 @@
+# No separate source constraints; existing LEF/DEF rules remain.
+maximum_utilization=100
+maximum_movement=490

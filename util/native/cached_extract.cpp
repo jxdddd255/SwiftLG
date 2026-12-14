@@ -751,8 +751,10 @@ size_t write_data(const Data &d, const std::string &out) {
     bytes += write_vector(out + "/row_ptr.npy", d.row_ptr);
     bytes += write_vector(out + "/row_pg.npy", d.row_pg);
     std::vector<I> row_orientations(d.nrows);
+    // Overlapping taller-SITE rows do not define the base-grid orientation.
     for (const auto &row : d.rows)
-        row_orientations[(row.y - d.y0) / d.height] = row.o;
+        if (row.site == d.rows.front().site)
+            row_orientations[(row.y - d.y0) / d.height] = row.o;
     bytes += write_vector(out + "/row_orientations.npy", row_orientations);
     return bytes;
 }
@@ -809,7 +811,9 @@ RetainedDef *extract_retained(const char **argv) {
         std::vector<std::array<I, 2>> edge_types;
         for (auto cell : d.cell_index) edge_types.push_back(types[cell[0]]);
         std::vector<I> row_mirror(d.nrows);
-        for (const auto &row : d.rows) row_mirror[(row.y - d.y0) / d.height] = row.o == 2 || row.o == 3;
+        for (const auto &row : d.rows)
+            if (row.site == d.rows.front().site)
+                row_mirror[(row.y - d.y0) / d.height] = row.o == 2 || row.o == 3;
         write_array(output + "/edge_types.npy", edge_types, "<i4");
         write_spacing_table(output + "/edge_spacing.npy", edge_spacing, labels.size());
         write_vector(output + "/row_mirror.npy", row_mirror);
