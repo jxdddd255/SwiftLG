@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 
-from util import geometry, allocate_channels, optimize_slots, optimize_pins, flip_orientation, local_rows
+from util import finish, geometry, allocate_channels, optimize_slots, optimize_pins, flip_orientation, local_rows
 from util.input_io import preload_library, read_input, prepare_design, write_def
 from util.legalize import legalize
 from util.repair_tail import repair_tail
@@ -24,6 +24,7 @@ def preload_libraries(flip_repair=False):
     optimize_slots.preload()
     optimize_pins.preload(PARAMETERS["excess"])
     local_rows.preload()
+    finish.preload()
     if flip_repair:
         flip_orientation.preload()
     return allocate_channels.load_library()
@@ -44,6 +45,7 @@ def run_case(input_files, output_file, transport, flip_repair=False):
         # Read once, keep raw DEF bytes, and borrow physical pin rectangles.
         design = read_input(input_files, working)
         prepare_design(design, input_files)
+        physical, padding = finish.reserve(design)
         read_finished = time.perf_counter()
 
         # Intersect physical strips and find nearby compatible channels.
@@ -81,9 +83,13 @@ def run_case(input_files, output_file, transport, flip_repair=False):
         final_orientations = None
         flip_statistics = None
         flip_finished = refined
-        if flip_repair:
-            final_orientations, flip_statistics = flip_orientation.improve(design, placement)
+        if flip_repair and padding is not None and not padding.any():
+            final_orientations, flip_statistics = flip_orientation.improve(physical, placement)
             flip_finished = time.perf_counter()
+
+        placement, final_orientations, polish_stats = finish.improve(
+            physical, placement, candidates["channel_table"], padding, final_orientations)
+        polished = time.perf_counter()
 
         # Preserve every other DEF field and release the retained buffer on close.
         write_def(design, placement, output_file, working, final_orientations)
@@ -102,7 +108,8 @@ def run_case(input_files, output_file, transport, flip_repair=False):
             edge_delta=int(row_detail[8]), accepted=row_detail[15:18].astype(int).tolist()),
         flip_repair=flip_repair, flip_seconds=flip_finished-refined,
         flip_statistics=flip_statistics,
-        write_seconds=finished-flip_finished, raw_files_to_def_seconds=finished-started,
+        polish_seconds=polished-flip_finished, polish=polish_stats,
+        write_seconds=finished-polished, raw_files_to_def_seconds=finished-started,
         density=assignment, backend_statistics=design["backend_statistics"],
         tail_statistics=design["tail_statistics"],
         coverage_statistics=design["coverage_statistics"], joint_pins=pin_statistics)
