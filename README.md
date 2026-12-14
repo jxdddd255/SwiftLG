@@ -1,6 +1,6 @@
 # SwiftLP-LG：基于线性规划的高速通用合法化算法
 
-王梓淇、刘绵哲，北京大学 VLSI CAD 课程项目。
+王梓淇、刘绵哲，北京大学芯片设计与自动化课程项目。
 
 SwiftLP-LG 是面向混合行高标准单元的 CPU 合法化算法，通过候选条带、双阶段线性规划、流式整数化、局部重放与最小费用流落位协调放置约束，并以长尾处理和联合横移优化布局质量。运行需要 Python、NumPy 和提前编译的 C++ 工具。
 
@@ -26,7 +26,7 @@ util/bin/                 安装时编译生成，不提交 Git
 - `placed.def`：全局布局位置、固定物体、围栏、固定端口及连接关系。连接原文会保留，当前算法不生成神经网络连接特征。
 - `placement.constraints`：位移上限、边缘间距及本赛题的其他放置约束。
 
-仓库包含课程提供的 16 例 ICCAD 2017 输入。仅对 `fft_2_md2/placed.def` 做了一个文本修正：VIAS 声明数从 72 改为实际的 69；没有改变记录、几何、全局布局位置或连接。`INPUT_PROVENANCE.json` 保留输入来源及这项修正。原网盘链接已过期，不能据此声称重新核对过远端压缩包。
+仓库包含课程提供的 16 例 ICCAD 2017 输入。仅对 `fft_2_md2/placed.def` 做了一个文本修正：VIAS 声明数从 72 改为实际的 69；没有改变记录、几何、全局布局位置或连接。`INPUT_PROVENANCE.json` 保留输入来源及这项修正。
 
 ## 安装与提前编译
 
@@ -86,7 +86,7 @@ python run.py \
 | `optimize_pins.improve` | 缓存引脚接入风险，用链式动态规划联合横移，在位移、引脚遮挡和边缘间距之间权衡。 |
 | `input_io.write_def` | 在保留的原文上修改最终放置字段，只写出一次 DEF；其他字段沿用原文。 |
 
-初始候选数为 2，冲突修复可以搜索其他兼容通道，不能将本算法理解为硬限制在 Top-2。LEMON 是最小费用流库；本工程没有依赖商业 LP/MILP 软件。`config.json` 的 `initial_*` 控制宽度分配，`distance/congestion/activation/eviction*` 等控制后端修复，`excess` 控制移动超限软罚，`joint_*` 控制横移修复。它们属于不同阶段的代价，不能直接相加解释成一个全局目标。
+初始候选数为 2，冲突修复可以搜索其他兼容通道。LEMON 是最小费用流库；本工程没有依赖商业 LP/MILP 软件。`config.json` 的 `initial_*` 控制宽度分配，`distance/congestion/activation/eviction*` 等控制后端修复，`excess` 控制移动超限软罚，`joint_*` 控制横移修复。它们属于不同阶段的代价。
 
 ## 计时、线程与内存
 
@@ -94,11 +94,9 @@ python run.py \
 
 正常执行不运行独立布局审计、输入哈希检查或重复解析；保留几何约束、求解器状态和读写失败传播，它们用于算法决策及避免输出不完整结果。独立合法性和软违规评估应在算法计时之外进行。
 
-测量硬件为双路 Intel Xeon E5-2620 v4（2.10 GHz，合计 16 物理核/32 逻辑核），单次算法固定使用其中 8 个物理核；Ubuntu 16.04、GCC 5.4、Python 3.9。最终流程只使用 CPU，服务器显卡不参与计算。内存上限按赛题要求为 16 GiB。
+测量硬件为双路 Intel Xeon E5-2620 v4（2.10 GHz，合计 16 物理核/32 逻辑核），单次算法固定使用其中 8 个物理核；Ubuntu 16.04、GCC 5.4、Python 3.9。最终流程只使用 CPU。内存上限按赛题要求为 16 GiB。
 
 ## 来源和依赖
 
 - [ICCAD 2017 Problem C](https://www.iccad-contest.org/2017/Problems.html)：赛题与输入说明。
 - [LEMON](https://lemon.cs.elte.hu/trac/lemon)：最小费用流工具；随仓库保留的许可证见 `util/native/vendor/LICENSE`。
-
-本工程是课程项目的独立实现，不是 OpenROAD 原生合法化器，也不是官方评估器。仓库仅发布复现必需的输入、代码、配置与说明，不放生成布局、实验统计、论文或幻灯片。
