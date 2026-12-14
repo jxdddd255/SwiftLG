@@ -49,7 +49,16 @@ void optimize_chain(const Cell *cells, std::vector<PositionWindow> &chain, int l
     if (left_barrier >= 0) old_cost += pair_cost(left_barrier, cells[left_barrier].x, chain.front().id, first.x);
     if (right_barrier >= 0) old_cost += pair_cost(chain.back().id, last.x, right_barrier, cells[right_barrier].x);
     stats[0] += old_pins;
-    if (!old_pins) return;
+    // On clean rows the objective is local compaction. Neighbouring
+    // moves within one row height suffice, and retain every current site.
+    if (!old_pins) {
+        const L reach=std::max<L>(1,rh/pitch);
+        for (auto &w:chain) {
+            const L x=cells[w.id].x;
+            w.low=std::max(w.low,x-reach);
+            w.high=std::min(w.high,x+reach);
+        }
+    }
     std::vector<std::vector<int>> parents(chain.size());
     std::vector<L> previous, current;
     L previous_low = 0, previous_width = 0;

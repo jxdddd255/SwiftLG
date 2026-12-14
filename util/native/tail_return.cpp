@@ -109,6 +109,282 @@ extern "C" TAIL_EXPORT void repair_tail(
         if (height(cell)==1) return row_orientation[row];
         return height(cell)%2 && row_pg[row]!=templates[3*master(cell)+2] ? 1:0;
     };
+    std::vector<std::vector<I>> by_row(rows);
+    for (I id=0;id<channel_count;++id) by_row[channels[9*id]].push_back(id);
+    // Try reserving continuous multi-row footprints before refilling the gaps.
+    // The legal seed is retained unless the complete replay improves displacement.
+    const auto pack_start=Clock::now();
+    const double limit=maximum_rows*row_height;
+    struct Lattice {
+        I unit=0, tall=0;
+        I start=INT32_MAX;
+        L peak=0, new_peak=0;
+        double cost=0, proposed=0;
+        bool valid=true;
+    };
+    auto gcd=[](I a,I b) { while (b) { const I r=a%b; a=b; b=r; } return a; };
+    std::map<I,Lattice> regions;
+    for (I r=0;r<resources;++r) {
+        auto &reg=regions[strips[3*r]];
+        reg.start=std::min(reg.start,strips[3*r+1]);
+    }
+    std::vector<Lattice*> lattice(n);
+    for (I i=0;i<n;++i) {
+        auto &reg=regions[cell_index[2*i+1]];
+        reg.unit=gcd(reg.unit,width(i));
+        if (height(i)>1) reg.tall=gcd(reg.tall,width(i));
+        lattice[i]=&reg;
+    }
+    std::vector<I> priority;
+    EmptyIntervals free_sites(strips,resources);
+    std::vector<Change> pack;
+    pack.reserve(n+5);
+    double saved=0.;
+    L peak=0;
+    for (I i=0;i<n;++i) {
+        const L d=distance(i,output[4*i],output[4*i+1]);
+        peak=std::max(peak,d);
+        auto &reg=*lattice[i]; reg.peak=std::max(reg.peak,d);
+        if (d>limit) {
+            free_sites.occupy(channels+9*output[4*i+2],output[4*i],width(i));
+        } else {
+            priority.push_back(i);
+            saved+=weights[height(i)]*d; reg.cost+=weights[height(i)]*d;
+        }
+    }
+    stats[65]=saved;
+    std::sort(priority.begin(),priority.end(),[&](I a,I b) {
+        const I sa=width(a)*height(a),sb=width(b)*height(b);
+        if (sa!=sb) return sa>sb;
+        if (height(a)!=height(b)) return height(a)>height(b);
+        if (width(a)!=width(b)) return width(a)>width(b);
+        return a<b;
+    });
+    auto reserve=[&](I i,I unit,Change *previous,bool trial=false) {
+        const I w=width(i),h=height(i);
+        auto &reg=*lattice[i];
+        const I cx=reg.start+unit*I(std::lround((double(original[2*i]-ox)/pitch-reg.start)/unit));
+        const I cy=clamp_site(I(std::lround(double(original[2*i+1]-oy)/row_height)),0,rows-1);
+        I id=-1,site=0;
+        L best=std::numeric_limits<L>::max();
+        auto offer=[&](I cid) {
+            if (cid<0) return;
+            const I *c=channels+9*cid;
+            if (c[1]!=h || c[2]!=cell_index[2*i+1] || c[4]-c[3]<w) return;
+            if ((orientation(i,c[0])&1) && !flip_y[master(i)]) return;
+            if (!(h%2) && row_pg[c[0]]!=templates[3*master(i)+2]) return;
+            const I pos=clamp_site(cx,c[3],c[4]-w);
+            if (distance(i,pos,c[0])>=best) return;
+            for (bool right:{false,true}) {
+                const I x=free_sites.nearest(c,w,pos,right);
+                if (x==NO_LEFT || x==NO_RIGHT) continue;
+                const L d=distance(i,x,c[0]);
+                if (d<best) {best=d;id=cid;site=x;}
+                if (x==pos) break;
+            }
+        };
+        if (previous) {
+            free_sites.release(channels+9*previous->cid,previous->x,w);
+            id=previous->cid; site=previous->x;
+            best=distance(i,site,previous->y);
+        }
+        offer(output[4*i+2]);
+        for (I dy=0;dy<rows && (dy-1)*row_height<best;++dy) {
+            if (cy+dy<rows) for (I cid:by_row[cy+dy]) offer(cid);
+            if (dy && cy>=dy) for (I cid:by_row[cy-dy]) offer(cid);
+        }
+        if (id<0) {if (!trial) reg.valid=false; return;}
+        const I *c=channels+9*id;
+        free_sites.occupy(c,site,w);
+        if (previous) {
+            *previous={i,site,c[0],id};
+            return;
+        }
+        pack.push_back({i,site,c[0],id});
+    };
+    // Descending footprint order keeps scarce contiguous space available.
+    // Once only single-row cells remain, compact the multi-row reservations.
+    const auto split=std::find_if(priority.rbegin(),priority.rend(),[&](I i){return height(i)>1;}).base();
+    for (auto it=priority.begin();it!=split;++it) {
+        const I i=*it;
+        reserve(i,height(i)>1?lattice[i]->tall:lattice[i]->unit,nullptr);
+    }
+    for (int pass=0;pass<3;++pass) {
+        bool changed=false;
+        for (size_t j=0;j<pack.size();++j) {
+            auto &v=pack[(pass&1)?j:pack.size()-1-j];
+            const I x=v.x,y=v.y;
+            reserve(v.id,lattice[v.id]->unit,&v);
+            changed|=(x!=v.x || y!=v.y);
+        }
+        if (!changed) break;
+    }
+    // A short relocation of a tall cell can unlock a much closer slot for
+    // another height group. Test the complete set before changing the index.
+    std::vector<std::set<std::pair<I,I>>> reserved(rows);
+    std::vector<I> index(n,-1);
+    auto mark=[&](Change p,bool add) {
+        for (I row=p.y;row<p.y+height(p.id);++row) {
+            if (add) reserved[row].emplace(p.x,p.id);
+            else reserved[row].erase({p.x,p.id});
+        }
+    };
+    for (I j=0;j<I(pack.size());++j) {
+        index[pack[j].id]=j;
+        mark(pack[j],true);
+    }
+    auto shift=[&](Change &item,I cid,I site) {
+        const I *c=channels+9*cid;
+        const I i=item.id,y=c[0],w=width(i);
+        const L d=distance(i,site,y);
+        if (d>=distance(i,item.x,item.y)) return false;
+        std::array<I,5> blockers;
+        int count=0;
+        for (I row=y;row<y+height(i);++row) {
+            const auto &line=reserved[row];
+            auto at=line.lower_bound({site,-1});
+            if (at!=line.begin() && std::prev(at)->first+width(std::prev(at)->second)>site) --at;
+            for (;at!=line.end() && at->first<site+w;++at) {
+                const I j=at->second;
+                if (j==i || std::find(blockers.begin(),blockers.begin()+count,j)!=blockers.begin()+count) continue;
+                if (count==5 || (height(i)==1 && height(j)>1)) return false;
+                blockers[count++]=j;
+            }
+        }
+        auto release=[&](Change a){free_sites.release(channels+9*a.cid,a.x,width(a.id));};
+        auto occupy=[&](Change a){free_sites.occupy(channels+9*a.cid,a.x,width(a.id));};
+        release(item);
+        for (I j=0;j<count;++j) release(pack[index[blockers[j]]]);
+        if (free_sites.nearest(c,w,site,true)==site) {
+            Change target{i,site,y,cid};
+            occupy(target);
+            double gain=weights[height(i)]*(distance(i,item.x,item.y)-d);
+            const size_t saved_size=pack.size();
+            std::sort(blockers.begin(),blockers.begin()+count,[&](I a,I b) {
+                return weights[height(a)]>weights[height(b)];
+            });
+            for (I j=0;j<count;++j) {
+                const I b=blockers[j];
+                const Change before=pack[index[b]];
+                reserve(b,lattice[b]->unit,nullptr,true);
+                if (pack.size()!=saved_size+j+1) {gain=-1; break;}
+                const Change after=pack.back();
+                const L dist=distance(b,after.x,after.y);
+                if (dist>limit || dist>peak) {gain=-1;break;}
+                gain+=weights[height(b)]*(distance(b,before.x,before.y)-dist);
+            }
+            if (gain>1e-5) {
+                mark(item,false);
+                item=target;
+                for (I j=0;j<count;++j) {
+                    Change &q=pack[index[blockers[j]]];
+                    mark(q,false);
+                    q=pack[saved_size+j];
+                    mark(q,true);
+                }
+                mark(item,true);
+                pack.resize(saved_size);
+                return true;
+            }
+            while (pack.size()>saved_size) {release(pack.back());pack.pop_back();}
+            release(target);
+        }
+        occupy(item);
+        for (I j=0;j<count;++j) occupy(pack[index[blockers[j]]]);
+        return false;
+    };
+    for (I pass=0;pass<3;++pass) {
+        bool changed=false;
+        for (I k=0;k<I(pack.size());++k) {
+            auto &p=pack[pass%2?k:pack.size()-1-k];
+            const I i=p.id,h=height(i);
+            const I unit=lattice[i]->unit;
+            const I seed=lattice[i]->start+unit*I(std::lround((double(original[2*i]-ox)/pitch-lattice[i]->start)/unit));
+            const I cy=I(std::lround(double(original[2*i+1]-oy)/row_height));
+            for (I r=0;r<=3 && (r-1)*row_height<distance(i,p.x,p.y);++r) {
+                for (I y:{cy+r,cy-r}) {
+                    if (y>=0 && y<rows) for (I id:by_row[y]) {
+                        const I *c=channels+9*id;
+                        if (c[1]!=h || c[2]!=cell_index[2*i+1] || c[4]-c[3]<width(i)) continue;
+                        if ((orientation(i,y)&1) && !flip_y[master(i)]) continue;
+                        if (!(h%2) && row_pg[y]!=templates[3*master(i)+2]) continue;
+                        const I w=width(i),center=clamp_site(seed,c[3],c[4]-w);
+                        changed|=shift(p,id,center);
+                        if (pass==0 || distance(i,center,y)>=distance(i,p.x,p.y)) continue;
+                        std::vector<I> edges;
+                        for (I row=y;row<y+h;++row) {
+                            const auto &line=reserved[row];
+                            auto at=line.lower_bound({center,-1});
+                            if (at!=line.begin()) --at;
+                            for (;at!=line.end() && at->first<center+w;++at) {
+                                if (at->second==i) continue;
+                                const I end=at->first+width(at->second);
+                                if (end<=center) continue;
+                                if (at->first-w>=c[3]) edges.push_back(at->first-w);
+                                if (end+w<=c[4]) edges.push_back(end);
+                            }
+                        }
+                        std::sort(edges.begin(),edges.end());
+                        edges.erase(std::unique(edges.begin(),edges.end()),edges.end());
+                        for (I x:edges) changed|=shift(p,id,x);
+                    }
+                    if (!r) break;
+                }
+            }
+        }
+        if (!changed) break;
+    }
+    const size_t first_single=pack.size();
+    for (auto it=split;it!=priority.end();++it) reserve(*it,lattice[*it]->unit,nullptr);
+    // Allow one exchange of local space after refilling single-row sites.
+    for (I j=I(first_single);j<I(pack.size());++j) {
+        index[pack[j].id]=j;
+        mark(pack[j],true);
+    }
+    for (I j=I(first_single);j<I(pack.size());++j) {
+        auto &p=pack[j];
+        const I i=p.id,w=width(i);
+        if (distance(i,p.x,p.y)*2<row_height) continue;
+        const I unit=lattice[i]->unit;
+        const I cx=lattice[i]->start+unit*I(std::lround((double(original[2*i]-ox)/pitch-lattice[i]->start)/unit));
+        const I cy=I(std::lround(double(original[2*i+1]-oy)/row_height));
+        for (I y:{cy,cy-1,cy+1}) {
+            if (y<0 || y>=rows || distance(i,cx,y)>=distance(i,p.x,p.y)) continue;
+            if ((orientation(i,y)&1) && !flip_y[master(i)]) continue;
+            for (I id:by_row[y]) {
+                const I *c=channels+9*id;
+                if (c[1]!=1 || c[2]!=cell_index[2*i+1] || c[4]-c[3]<w) continue;
+                shift(p,id,clamp_site(cx,c[3],c[4]-w));
+            }
+        }
+    }
+    for (const auto &p:pack) {
+        const I i=p.id,h=height(i);
+        auto &reg=*lattice[i];
+        const L best=distance(i,p.x,p.y);
+        reg.proposed+=weights[h]*best;
+        reg.new_peak=std::max(reg.new_peak,best);
+        if (best>limit) reg.valid=false;
+        stats[66]+=weights[h]*best;
+        stats[67]+=best>limit;
+        stats[68]=std::max(stats[68],double(best));
+        stats[69]+=h>1 ? weights[h]*(distance(i,output[4*i],output[4*i+1])-best) : 0;
+    }
+    {
+        for (auto p:pack) {
+            const auto &reg=*lattice[p.id];
+            if (!reg.valid || reg.proposed>=reg.cost) continue;
+            // A larger maximum is affordable only if the global displacement
+            // product improves. Frozen over-limit cells already bound the peak.
+            if (reg.new_peak>peak && (reg.cost-reg.proposed)*(100*row_height+reg.new_peak)
+                <=saved*(reg.new_peak-peak)) continue;
+            ++stats[70];
+            output[4*p.id]=p.x; output[4*p.id+1]=p.y; output[4*p.id+2]=p.cid;
+        }
+
+    }
+    stats[71]=elapsed(pack_start);
+    stats[72]=priority.size()-pack.size();
     std::vector<L> movement(n);
     std::vector<I> order(n);
     std::iota(order.begin(),order.end(),0);
@@ -125,7 +401,6 @@ extern "C" TAIL_EXPORT void repair_tail(
     std::vector<Change> initial;
     initial.reserve(n);
     double sum=0.,over=0.;
-    const double limit=maximum_rows*row_height;
     std::map<L,I> histogram;
     for (I i=0;i<n;++i) {
         I x=output[4*i],y=output[4*i+1];
@@ -192,8 +467,6 @@ extern "C" TAIL_EXPORT void repair_tail(
     stats[0]=selected;
     started=Clock::now();
     std::vector<std::vector<std::pair<L,I>>> options(selected);
-    std::vector<std::vector<I>> by_row(rows);
-    for (I id=0;id<channel_count;++id) by_row[channels[9*id]].push_back(id);
     auto collect_options=[&](I local) {
         I cell=order[local];
         options[local].clear();

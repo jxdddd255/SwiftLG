@@ -42,7 +42,7 @@ def repair_empty_gaps(design, placement, candidates, input_files, edge_weight):
     for value in inputs:
         arguments.append(value.ctypes.data)
     output = placement.copy()
-    statistics = np.zeros(65, np.float64)
+    statistics = np.zeros(73, np.float64)
     library_name = 'tail_return.dll' if os.name == 'nt' else 'tail_return.so'
     library = ctypes.CDLL(str(Path(__file__).resolve().parent / 'bin' / library_name))
     pointer = ctypes.c_void_p
@@ -66,6 +66,7 @@ def repair_empty_gaps(design, placement, candidates, input_files, edge_weight):
     names.extend(('push_trials', 'push_feasible', 'push_accepts', 'push_seconds'))
     names.append('wire_bound_pruned')
     names.extend(('pin_row_trials','pin_row_accepts','pin_row_resolved','pin_row_seconds'))
+    names.extend(("pack_before","pack_after","pack_over","pack_max","pack_tall_gain","pack_used","pack_seconds","pack_left"))
     record = {'enabled': True, 'tail_fraction': TAIL_FRACTION}
     for index, name in enumerate(names):
         record[name] = float(statistics[index])
