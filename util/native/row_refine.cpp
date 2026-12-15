@@ -34,7 +34,8 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
         return std::abs(ox+x*pt-gp[2*i])+std::abs(oy+y*rh-gp[2*i+1]);
     };
     auto gx=[&](I i){return I(std::lround(double(gp[2*i]-ox)/pt));};
-    std::vector<std::vector<const L*>> rects(masters),obs(rows);
+    std::vector<std::vector<const L*>> rects(masters);
+    std::vector<RowObstacles> obs(rows);
     L margin=0;
     for(I k=0;k<shape[9];k++){
         const L *p=pins+8*k;
@@ -52,7 +53,7 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
         options[ch[9*id]].push_back(id);
         cols=std::max(cols,ch[9*id+4]);
     }
-    std::vector<std::map<I,std::vector<Point>>> cache(rows);
+    std::vector<std::unordered_map<I,std::vector<Point>>> cache(rows);
     // A compact row/master table removes binary searches from the inner loop.
     // Very large libraries keep the interval representation.
     const bool dense=double(rows)*masters*cols < 64000000;
@@ -116,13 +117,12 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
     std::vector<L> d(n);
     std::vector<I> bad(n);
     I violations=0;
-    NetBoxes nets(n,term,shape[11]);
-    auto stage=[&](Change p){nets.stage(p.id,orient(p.id,p.y),ox+p.x*pt,oy+p.y*rh);};
+
     for(I i=0;i<n;i++){
         pos[i]={i,out[4*i],out[4*i+1],out[4*i+2]};
         auto p=pos[i];
         paint(p,i);
-        stage(p);
+
         d[i]=dist(i,p.x,p.y);
         peak=std::max(peak,d[i]);
         sum_d+=d[i];
@@ -131,7 +131,13 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
             b.load+=amount; area[region[i]]+=amount;total_area+=amount;
         });
     }
-    nets.finish(pos,true);
+    auto build_boxes=std::async(std::launch::async,[&] {
+        NetBoxes boxes(n,term,shape[11]);
+        for (const auto &p:pos)
+            boxes.stage(p.id,orient(p.id,p.y),ox+p.x*pt,oy+p.y*rh);
+        boxes.finish(pos,true);
+        return boxes;
+    });
     for(size_t g=0;g<area.size();g++){
         const double target=std::max(util,area[g]/std::max(1.,cap[g]));
         for(I k=0;k<nx*ny;++k)bins[g*nx*ny+k].cap*=target;
@@ -148,9 +154,11 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
         for(I y=next++;y<rows;y=next++)for(I i:ids[y])bad[i]=risk(i,pos[i].x,y);
     };
     std::vector<std::thread> workers;
-    for(I j=1;j<8;j++)workers.emplace_back(seed);
+    for(I j=1;j<7;j++)workers.emplace_back(seed);
     seed();
     for(auto &t:workers)t.join();
+    auto nets=build_boxes.get();
+    auto stage=[&](Change p){nets.stage(p.id,orient(p.id,p.y),ox+p.x*pt,oy+p.y*rh);};
     violations=std::accumulate(bad.begin(),bad.end(),0);
     report[0]=violations;report[2]=sum_d/(n*rh);report[4]=100*overflow();
     report[6]=nets.gp?100*(nets.length/nets.gp-1):0;

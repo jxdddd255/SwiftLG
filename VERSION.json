@@ -1,10 +1,10 @@
 {
-  "version": "SwiftLP-LG-20261215.1",
-  "method": "Width-flow and compression LP, parallel placement and area replay, shared geometric moves and orientation refinement",
+  "version": "SwiftLG-20261215.2",
+  "method": "Nearest-strip assignment, compression LP, parallel fixed-order placement and area replay, iterative geometric and orientation refinement",
   "learned_model": false,
   "initial_candidates": 2,
   "algorithm_threads": 8,
   "platform": "Linux x86-64",
-  "compiler": "GCC C++14 with O3/native for legalize, tail_return, row_refine and polish, O2 elsewhere",
+  "compiler": "GCC C++14 with O3/native for legalize, tail_return, row_refine, polish and joint_pins, O2 elsewhere",
   "timing": "first case-specific file read to sole DEF close; installation/preload and external evaluation excluded"
 }

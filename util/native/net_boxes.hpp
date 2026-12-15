@@ -18,12 +18,13 @@ struct NetBoxes {
         bool touched=false,shrink=false;
     };
     std::vector<Net> nets;
-    std::vector<std::vector<I>> owned;
+    std::vector<I> offsets, endpoints;
+    I degree(I id) const { return offsets[id+1]-offsets[id]; }
     std::vector<XY> current,trial;
     std::vector<I> touched;
     const double *pins;
     double gp=0, length=0;
-    NetBoxes(I cells,const double *p,I count):owned(cells),current(count),trial(count),pins(p) {
+    NetBoxes(I cells,const double *p,I count):offsets(cells+1),current(count),trial(count),pins(p) {
         if (!count) return;
         nets.resize(I(p[8*(count-1)])+1);
         for (I a=0;a<count;++a) {
@@ -31,15 +32,23 @@ struct NetBoxes {
             auto &net=nets[I(q[0])];
             if (net.begin<0) net.begin=a;
             net.end=a+1;
-            if (q[1]>=0) owned[I(q[1])].push_back(a);
+            if (q[1]>=0) ++offsets[I(q[1])+1];
             current[a]=trial[a]={q[2],q[3]};
             net.current.add(current[a]);
+        }
+        for (I i=0;i<cells;i++) offsets[i+1]+=offsets[i];
+        endpoints.resize(offsets.back());
+        auto cursor=offsets;
+        for (I a=0;a<count;++a) {
+            const I i=I(p[8*a+1]);
+            if (p[8*a+1]>=0) endpoints[cursor[i]++]=a;
         }
         for (auto &net:nets) gp+=net.current.length();
         length=gp;
     }
     void stage(I id,I orientation,L x,L y) {
-        for (I a:owned[id]) {
+        for (I j=offsets[id];j<offsets[id+1];++j) {
+            const I a=endpoints[j];
             const double *q=pins+8*a;
             I k=I(q[0]);
             auto &net=nets[k];
@@ -71,7 +80,8 @@ struct NetBoxes {
             net.touched=net.shrink=false;
         }
         touched.clear();
-        for (const auto &m:changes) for (I a:owned[m.id]) {
+        for (const auto &m:changes) for (I j=offsets[m.id];j<offsets[m.id+1];++j) {
+            const I a=endpoints[j];
             if (commit) current[a]=trial[a];
             else trial[a]=current[a];
         }

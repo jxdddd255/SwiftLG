@@ -27,12 +27,10 @@ struct Action {
 EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I *out, const I *ch,
                   const I *pg, const I *ro, const I *sym, const I *pad, const L *pins, const L *fixed,
                   const double *term, const double *meta, double *rep) {
-    constexpr int sweeps = 5;
-    constexpr double minDistance = 0.5;
-    constexpr double groupWeight = 0.25;
-    constexpr double densityWeight = 0.95;
-    constexpr int repairAttempts = 144;
-    constexpr int repairBudget = 48;
+    // Layout of the parameter array is shared with finish.improve.
+    const int sweeps = static_cast<int>(meta[2]);
+    const double minDistance = meta[3], groupWeight = meta[4], densityWeight = meta[5];
+    const int repairAttempts = static_cast<int>(meta[6]), repairBudget = static_cast<int>(meta[7]);
     const int n = shape[0], rows = shape[2], nc = shape[3];
     const L ox = shape[4], oy = shape[5], pt = shape[6], rh = shape[7],
             limit = std::llround(meta[0] * rh);
@@ -59,7 +57,8 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
         return h(i) == 1 ? ro[y] : I(h(i) % 2 && pg[y] != tmpl[3 * m(i) + 2]);
     };
     auto mirror = [&](I i) { return (sym[m(i)] & 3) == 3; };
-    std::vector<std::vector<const L *>> rects(shape[1]), obs(rows);
+    std::vector<std::vector<const L *>> rects(shape[1]);
+    std::vector<RowObstacles> obs(rows);
     L margin = 0;
     for (int k = 0; k < shape[8]; k++) {
         const L *p = pins + 8 * k;
@@ -172,12 +171,16 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                 }
             }
     };
+    auto build_boxes=std::async(std::launch::async,[&] {
+        return NetBoxes(n, term, shape[10]);
+    });
     std::vector<std::thread> workers;
-    for (int j = 1; j < 8; j++)
+    for (int j = 1; j < 7; j++)
         workers.emplace_back(seed);
     seed();
     for (auto &a : workers)
         a.join();
+    auto nets=build_boxes.get();
     for (I i : order) {
         rep[1] += bad[i];
         bad[i] = risk(i, pos[i]);
@@ -318,7 +321,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
     };
     std::vector<I> seen(n, -1);
     int stamp = 0;
-    auto squeeze = [&](I i, Place p, int bias, L &cost, L ceiling) {
+    auto squeeze = [&](I i, Place p, unsigned flips, L &cost, L ceiling) {
         ++stamp;
         for (I y = p.y; y < p.y + h(i); y++) {
             const I cut = p.x + span(i) / 2;
@@ -326,27 +329,25 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             I split = cut;
             if (pivot >= 0) {
                 const I l = pos[pivot].x, r = l + span(pivot);
-                split = bias<0 ? r : bias>0 ? l : center_cut(p.x,span(i),l,r);
+                split=center_cut(p.x,span(i),l,r);
+                if (flips & (1u<<(y-p.y))) split=split==l?r:l;
             }
             if(!insert_row(p.x,span(i),split,-1,
                 [&](I col){return at(col,y);},[&](I j){return pos[j].x;},span,
                 [&](I j,I dir,I& start) {
-                    if (seen[j] == stamp || moves.size() > 28)
+                    if (seen[j] == stamp)
                         return false;
                     Place q = pos[j];
                     q.x = start;
                     const I *c = ch + 9 * q.channel;
-                    auto ok = [&]() {
-                        if (q.x < c[3] || q.x + span(j) > c[4])
-                            return false;
-                        if (clean(j, q))
-                            return allowed(j, q);
-                        return false;
-                    };
-                    for (int s = 0; !ok(); s++) {
-                        if (s >= 4)
-                            return false;
-                        q.x += dir;
+                    // Stop at the strip edge, or when the outward distance
+                    // alone exceeds the displacement limit in both orientations.
+                    while (true) {
+                        if (q.x<c[3] || q.x+span(j)>c[4]) return false;
+                        if (clean(j,q) && allowed(j,q)) break;
+                        if ((dir<0 ? q.x+pad[j]<=gx(j) : q.x>=gx(j)) &&
+                            dist(j,q)-pad[j]*pt>std::min(peak,std::max(d[j],limit))) return false;
+                        q.x+=dir;
                     }
                     if (h(j) > 1) {
                         for (I b = q.y; b < q.y + h(j); b++)
@@ -376,10 +377,10 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
     std::vector<unsigned char> recent(size_t(rows) * tiles);
     I pass = 0;
     auto mark = [&](I i, Place p) {
-        for (I y = std::max(0, p.y - 1); y < std::min(rows, p.y + h(i) + 1); ++y) {
+        for (I y = p.y; y < p.y+h(i); ++y) {
             auto line = recent.begin() + size_t(y) * tiles;
-            std::fill(line + std::max(0, p.x / tile - 1),
-                      line + std::min(tiles, (p.x + span(i) - 1) / tile + 2), pass);
+            std::fill(line + p.x/tile,
+                      line + (p.x+span(i)-1)/tile+1, pass);
         }
     };
     auto active = [&](I i) {
@@ -533,59 +534,6 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                 return true;
             });
         });
-    };
-    auto relocate = [&](I i, bool heal) {
-        const Place prev = pos[i];
-        const L saving = heal ? 0 : reclaim(i);
-        paint(i, prev, -1);
-        best.clear();
-        L best_cost = heal ? L((std::max(peak, d[i]) + 4 * rh) * (1 + weight[i])) : 0;
-        auto submit = [&](Place p, L cost) {
-            if (saving && (p.y >= prev.y + h(i) || p.y + h(i) <= prev.y)) {
-                bool independent = true;
-                for (auto a : moves)
-                    if (a.p.y < prev.y + h(i) && a.p.y + h(a.i) > prev.y) {
-                        independent = false;
-                        break;
-                    }
-                if (independent) {
-                    cost -= saving;
-                    moves.insert(moves.end(), relief.begin(), relief.end());
-                }
-            }
-            if (cost >= best_cost && !density)
-                return;
-            moves.push_back({i, p});
-            cost += binCost(false);
-            if (heal && cost > allowance(i))
-                return;
-            if (cost < best_cost) {
-                best_cost = cost;
-                best = moves;
-            }
-        };
-        L reach=budget(i,heal?L(allowance(i)):saving);
-        sites(i,reach,[&](Place p) {
-            if (!heal && p.x==prev.x && p.y==prev.y) return;
-            const L delta=deltaD(i,p);
-            const L credit=heal?rh/2:saving;
-            if (delta>=best_cost+credit) return;
-            const bool free=free_at(i,p);
-            if (!free && (heal || delta<best_cost)) {
-                L cost=delta;
-                moves.clear();
-                if (trade(i,p,cost)) submit(p,cost);
-            }
-            const I tries = !free && (heal || h(i)>1) ? 3 : 1;
-            for (I a=0;a<tries;++a) {
-                L cost=delta;
-                moves.clear();
-                if (free || squeeze(i,p,a==0?0:a==1?-1:1,cost,best_cost)) submit(p,cost);
-            }
-            // deltaD is rounded; retain one DBU of slack on the price bound.
-            reach=std::min(reach,d[i]+L(std::ceil(double(best_cost+credit+1)/weight[i]))+pad[i]*pt);
-        });
-        apply(i);
     };
     // Jump past occupied intervals when searching a free spot for a blocker.
     auto vacant = [&](I i, L reach, Place &target) {
@@ -837,10 +785,90 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             }
         }
     };
+    std::vector<I> group;
+    auto relocate = [&](I i, bool heal) {
+        const Place prev = pos[i];
+        const L saving = heal ? 0 : reclaim(i);
+        paint(i, prev, -1);
+        best.clear();
+        L best_cost = heal ? L((std::max(peak, d[i]) + 4 * rh) * (1 + weight[i])) : 0;
+        auto submit = [&](Place p, L cost) {
+            if (saving && (p.y >= prev.y + h(i) || p.y + h(i) <= prev.y)) {
+                bool independent = true;
+                for (auto a : moves)
+                    if (a.p.y < prev.y + h(i) && a.p.y + h(a.i) > prev.y) {
+                        independent = false;
+                        break;
+                    }
+                if (independent) {
+                    cost -= saving;
+                    moves.insert(moves.end(), relief.begin(), relief.end());
+                }
+            }
+            if (cost >= best_cost && !density)
+                return;
+            moves.push_back({i, p});
+            cost += binCost(false);
+            if (heal && cost > allowance(i))
+                return;
+            if (cost < best_cost) {
+                best_cost = cost;
+                best = moves;
+            }
+        };
+        L reach=budget(i,heal?L(allowance(i)):saving);
+        sites(i,reach,[&](Place p) {
+            if (!heal && p.x==prev.x && p.y==prev.y) return;
+            const L delta=deltaD(i,p);
+            const L credit=heal?rh/2:saving;
+            if (delta>=best_cost+credit) return;
+            const bool free=free_at(i,p);
+            if (!free && (heal || delta<best_cost)) {
+                L cost=delta;
+                moves.clear();
+                if (trade(i,p,cost)) submit(p,cost);
+            }
+            // Each occupied pivot has two relative orders, one per side.
+            // Enumerate only rows whose order actually changes, center first.
+            unsigned choices=0;
+            if (!free)
+                for (I k=0;k<h(i);++k)
+                    if (at(p.x+span(i)/2,p.y+k)>=0) choices|=1u<<k;
+            unsigned flips=0;
+            do {
+                L cost=delta;
+                moves.clear();
+                if (free || squeeze(i,p,flips,cost,best_cost)) submit(p,cost);
+                flips=(flips-choices)&choices;
+            } while (flips);
+            // With the target pinned, ask the shared gap search for a new
+            // home for each blocker. The old board is restored before scoring.
+            if (!heal && !free && delta<best_cost && blockers(i,p,group,max_blockers)) {
+                const bool ok=rehome_group(Action{i,p},group,priority,lift,put,[&](I j){
+                    Place q;
+                    if (!vacant(j,budget(j,saving-delta),q)) return false;
+                    put({j,q});
+                    return true;
+                });
+                moves.clear();
+                if (ok)
+                    for (auto a:placed) if (a.i!=i) moves.push_back({a.i,pos[a.i]});
+                restore(0,0);
+                if (ok) {
+                    L cost=delta;
+                    for (auto a:moves) cost+=deltaD(a.i,a.p);
+                    submit(p,cost);
+                }
+            }
+            // deltaD is rounded; retain one DBU of slack on the price bound.
+            reach=std::min(reach,d[i]+L(std::ceil(double(best_cost+credit+1)/weight[i]))+pad[i]*pt);
+        });
+        apply(i);
+    };
     for (I i : todo)
         if (bad[i])
             relocate(i, true);
-    if (!todo.empty()) {
+    {
         vacantBits.resize(size_t(rows) * stride);
         work = 0;
         auto indexRows = [&]() {
@@ -862,7 +890,6 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
         if (bad[i])
             eject(i, int(repairAttempts));
 
-    vacantBits.clear();
     for (pass = 1; pass <= sweeps; pass++) {
         for (I i : order)
             if (!bad[i] && d[i] > L(minDistance * rh) && active(i))
@@ -872,7 +899,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
         std::reverse(order.begin(), order.end());
     }
     if (shape[10]) {
-        NetBoxes nets(n, term, shape[10]);
+
         std::vector<Change> point;
         auto stage = [&](I i, Place p) {
             nets.stage(i, p.o, ox + xx(i, p) * pt, oy + p.y * rh);

@@ -3,7 +3,7 @@
 import ctypes
 import os
 import numpy as np
-from .native_tools import BIN_DIRECTORY
+from .native_tools import BIN_DIRECTORY, PARAMETERS
 from .orientation import placement_orientations
 
 KERNEL = None
@@ -96,7 +96,12 @@ def improve(d, p, ch, pad, orientations=None):
         np.int64,
     )
     limit = m["maximum_movement_rows"]
-    params = np.array([limit if limit >= 0 else m["rows"], m["utilization"]], np.float64)
+    polish = PARAMETERS["polish"]
+    params = np.array([
+        limit if limit >= 0 else m["rows"], m["utilization"],
+        polish["sweeps"], polish["min_distance"], polish["group_weight"],
+        polish["density_weight"], polish["repair_attempts"], polish["repair_budget"],
+    ], np.float64)
     report = np.zeros(24, np.float64)
     inputs = [
         shape,

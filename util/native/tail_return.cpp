@@ -174,7 +174,7 @@ extern "C" TAIL_EXPORT void repair_tail(
     I selected=std::max<I>(1,I(std::ceil(n*fraction)));
     while (selected<n && movement[order[selected]]>maximum_rows*row_height) ++selected;
     auto started=Clock::now();
-    NetBoxes nets(n,terminals,sizes[2]);
+
     std::vector<Change> initial;
     initial.reserve(n);
     double sum=0.,over=0.;
@@ -182,16 +182,23 @@ extern "C" TAIL_EXPORT void repair_tail(
     for (I i=0;i<n;++i) {
         I x=output[4*i],y=output[4*i+1];
         initial.push_back({i,x,y,output[4*i+2]});
-        nets.stage(i,orientation(i,y),ox+x*pitch,oy+y*row_height);
+
         sum+=movement[i]*weights[height(i)];
         if (movement[i]>limit) over+=movement[i];
         ++histogram[movement[i]];
     }
-    nets.finish(initial,true);
-    stats[20]=nets.gp; stats[21]=nets.length;
-    stats[16]=elapsed(started);
-    started=Clock::now();
-    std::vector<std::vector<const L*>> master_pins(shape[1]), obstacles(rows);
+    // Net construction reads only the initial placement and immutable geometry.
+    auto build_boxes=std::async(std::launch::async,[&] {
+        NetBoxes boxes(n,terminals,sizes[2]);
+        for (const auto &p:initial)
+            boxes.stage(p.id,orientation(p.id,p.y),ox+p.x*pitch,oy+p.y*row_height);
+        boxes.finish(initial,true);
+        stats[16]=elapsed(started);
+        return boxes;
+    });
+    auto pins_start=Clock::now();
+    std::vector<std::vector<const L*>> master_pins(shape[1]);
+    std::vector<RowObstacles> obstacles(rows);
     L margin=0;
     for (I k=0;k<sizes[0];++k) {
         const L *p=pins+8*k;
@@ -204,7 +211,7 @@ extern "C" TAIL_EXPORT void repair_tail(
         L hi=floor_div(p[5]+margin-2*oy-1,2*row_height);
         for (L y=std::max<L>(lo,0);y<=std::min<L>(hi,rows-1);++y) obstacles[y].push_back(p);
     }
-    std::vector<std::map<I,std::vector<Point>>> cache(rows);
+    std::vector<std::unordered_map<I,std::vector<Point>>> cache(rows);
     auto profile=[&](I i,I y)->const std::vector<Point>& {
         const I m=master(i);
         auto &store=cache[y];
@@ -226,13 +233,15 @@ extern "C" TAIL_EXPORT void repair_tail(
                 for (I i:starts[y]) pin_count[i]=risk(i,output[4*i],y);
         };
         std::vector<std::thread> workers;
-        for (I j=1;j<std::min<I>(8,rows);++j) workers.emplace_back(fill);
+        for (I j=1;j<std::min<I>(7,rows);++j) workers.emplace_back(fill);
         fill();
         for (auto &worker:workers) worker.join();
     }
     I bad=std::accumulate(pin_count.begin(),pin_count.end(),I(0));
     stats[18]=bad;
-    stats[17]=elapsed(started);
+    stats[17]=elapsed(pins_start);
+    auto nets=build_boxes.get();
+    stats[20]=nets.gp; stats[21]=nets.length;
     // Selection changes across sweeps. All selected cells go through improve().
     const I tail=selected;
     for (I j=tail;j<n;++j) {
@@ -323,7 +332,7 @@ extern "C" TAIL_EXPORT void repair_tail(
                         break;
                     }
                     const L travel=std::abs(p.x-prev.x)*pitch+std::abs(p.y-prev.y)*row_height;
-                    max_drop+=double(travel+2)*nets.owned[p.id].size();
+                    max_drop+=double(travel+2)*nets.degree(p.id);
                 }
                 if (price(sum+delta,over+excess,peak,count,nets.length-max_drop)>=best_price) {
                     ++stats[60];

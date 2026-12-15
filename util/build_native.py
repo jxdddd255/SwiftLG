@@ -45,7 +45,7 @@ def build_native_tools():
                 output = binary / ("lib" + target + ".so")
             command = ["g++", "-O2", "-std=c++14", "-pthread", "-DLEMON_ONLY_TEMPLATES",
                 "-I" + str(source / "vendor"), "-include", str(source / "cxx14_compat.hpp")]
-            if name in ("legalize", "row_refine", "tail_return", "polish"):
+            if name in ("legalize", "row_refine", "tail_return", "polish", "joint_pins"):
                 command[1] = "-O3"
                 command.extend(["-march=native", "-DNDEBUG"])
             if shared:

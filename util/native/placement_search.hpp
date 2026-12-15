@@ -4,31 +4,35 @@
 inline I clamp_site(I value,I lower,I upper) {return std::min(std::max(value,lower),upper);}
 const I NO_LEFT=std::numeric_limits<I>::min(),NO_RIGHT=std::numeric_limits<I>::max();
 struct EmptyIntervals {
-    std::vector<std::map<I,I>> spans;
+    // Sorted, disjoint free intervals. Split or merge at an already located
+    // interval instead of deleting and re-searching for two tree nodes.
+    using Gap=std::pair<I,I>;
+    std::vector<std::vector<Gap>> spans;
     EmptyIntervals(const I *strips,I count):spans(count) {
-        for (I resource=0;resource<count;++resource) spans[resource][strips[3*resource+1]]=strips[3*resource+2];
+        for(I j=0;j<count;++j) spans[j].emplace_back(strips[3*j+1],strips[3*j+2]);
     }
     void occupy(const I *channel,I x,I width) {
         for (I k=0;k<channel[1];++k) {
             auto &line=spans[channel[5+k]];
-            auto at=std::prev(line.upper_bound(x));
-            I left=at->first,right=at->second;
-            line.erase(at);
-            if (left<x) line[left]=x;
-            if (x+width<right) line[x+width]=right;
+            auto at=std::prev(std::upper_bound(line.begin(),line.end(),Gap{x,NO_RIGHT}));
+            const I right=at->second;
+            if (at->first<x) {
+                at->second=x;
+                if (x+width<right) line.emplace(at+1,x+width,right);
+            } else if (x+width<right) at->first=x+width;
+            else line.erase(at);
         }
     }
     void release(const I *channel,I x,I width) {
         for (I k=0;k<channel[1];++k) {
             auto &line=spans[channel[5+k]];
-            auto next=line.lower_bound(x);
-            I left=x,right=x+width;
-            if (next!=line.begin()) {
-                auto previous=std::prev(next);
-                if (previous->second==x) { left=previous->first; line.erase(previous); }
-            }
-            if (next!=line.end() && next->first==right) { right=next->second; line.erase(next); }
-            line[left]=right;
+            auto next=std::lower_bound(line.begin(),line.end(),Gap{x,NO_LEFT});
+            bool right=next!=line.end() && next->first==x+width;
+            if (next!=line.begin() && (next-1)->second==x) {
+                (next-1)->second=right?next->second:x+width;
+                if (right) line.erase(next);
+            } else if (right) next->first=x;
+            else line.emplace(next,x,x+width);
         }
     }
     I nearest(const I *channel,I width,I x,bool search_right,I lo,I hi) const {
@@ -36,7 +40,7 @@ struct EmptyIntervals {
             I previous=x;
             for (I k=0;k<channel[1];++k) {
                 const auto &line=spans[channel[5+k]];
-                auto at=line.upper_bound(x);
+                auto at=std::upper_bound(line.begin(),line.end(),Gap{x,NO_RIGHT});
                 if (search_right) {
                     if (at!=line.begin() && std::prev(at)->second>=x+width) continue;
                     while (at!=line.end() && at->first<=hi && at->second-at->first<width) ++at;

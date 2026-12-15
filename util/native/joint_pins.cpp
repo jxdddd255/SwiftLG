@@ -1,3 +1,4 @@
+#include <memory>
 #include "cxx14_compat.hpp"
 // 固定行和多行高单元，先按现有顺序横移，再尝试相邻交换。
 // 非凸引脚/间距计数用精确格点DP；可行前驱用前缀最小值与单调队列。
@@ -12,7 +13,7 @@ struct PositionWindow { int id; L low, high; };
 constexpr L infinity = INT64_MAX / 8;
 template <typename Risk, typename Gap>
 void optimize_chain(const Cell *cells, std::vector<PositionWindow> &chain, int left_barrier,
-                    int right_barrier, Risk risk, Gap gap, L *positions, L ox, L oy,
+                    int right_barrier, Risk risk, Gap gap, const std::vector<const std::vector<Point>*> &profiles, L *positions, L ox, L oy,
                     L pitch, L rh, L limit, L pin_price, int edge_weight, L *stats) {
     if (chain.empty()) return;
     // Keep the seed feasible. A cell inside its displacement budget stays
@@ -30,7 +31,7 @@ void optimize_chain(const Cell *cells, std::vector<PositionWindow> &chain, int l
         chain[i-1].high = std::min(chain[i-1].high, chain[i].high - cells[chain[i-1].id].width);
     auto unary = [&](const Cell &c, L x) {
         L distance = std::abs(ox + x*pitch - c.gx) + std::abs(oy + c.row*rh - c.gy);
-        return L(std::llround(height_weights[c.height]*distance)) + L(std::llround(joint_excess_weight*std::max(L(0), distance-limit))) + pin_price*risk(c, x);
+        return L(std::llround(height_weights[c.height]*distance)) + (distance<=limit?0:L(std::llround(joint_excess_weight*(distance-limit)))) + pin_price*risk(c, x);
     };
     L edge_price = L(edge_weight)*rh;
     auto pair_cost = [&](int a, L ax, int b, L bx) -> L {
@@ -59,27 +60,63 @@ void optimize_chain(const Cell *cells, std::vector<PositionWindow> &chain, int l
             w.high=std::min(w.high,x+reach);
         }
     }
-    std::vector<std::vector<int>> parents(chain.size());
+    std::vector<size_t> offset(chain.size()+1);
+    for(size_t k=0;k<chain.size();++k)
+        offset[k+1]=offset[k]+size_t(chain[k].high-chain[k].low+1);
+    std::unique_ptr<int[]> parents(new int[offset.back()]);
+    std::deque<int> deficient;
     std::vector<L> previous, current;
     L previous_low = 0, previous_width = 0;
     for (size_t i = 0; i < chain.size(); ++i) {
         auto &window = chain[i];
         const Cell &c = cells[window.id];
         current.resize(size_t(window.high-window.low+1));
-        parents[i].resize(current.size());
+        deficient.clear();
         stats[5] += current.size();
         L spacing = i ? gap(chain[i-1].id, window.id) : 0;
         L prefix = infinity;
         int prefix_id = -1;
         size_t feasible_cursor = 0, spaced_cursor = 0;
-        std::deque<int> deficient;
-        for (L x = window.low; x <= window.high; ++x) {
+        // When spacing is zero the prefix already covers every feasible predecessor.
+        // With zero required spacing each additional site unlocks just
+        // one more predecessor. A strict comparison keeps the first tie.
+        if (i && !spacing && (i+1<chain.size() || right_barrier<0)) {
+            const auto &profile=*profiles[window.id];
+            auto it=std::upper_bound(profile.begin(),profile.end(),window.low,
+                [](L x,const Point &p){return x<p.first;});
+            L price=it==profile.begin()?0:pin_price*std::prev(it)->second;
+            const double weight=height_weights[c.height];
+            const L dy=std::abs(oy+c.row*rh-c.gy);
+            const L integerWeight=L(weight);
+            const bool integral=weight==double(integerWeight);
+            const L first=window.low-previous_width-previous_low;
+            size_t cursor=0;
+            int *parent=parents.get()+offset[i];
+            for (size_t k=0;k<current.size();++k) {
+                while (cursor<previous.size() && L(cursor)<=first+L(k)) {
+                    if (previous[cursor]<prefix) {
+                        prefix=previous[cursor];
+                        prefix_id=int(cursor);
+                    }
+                    ++cursor;
+                }
+                const L x=window.low+L(k);
+                if (it!=profile.end() && it->first==x) {
+                    price=pin_price*it->second;
+                    ++it;
+                }
+                const L distance=std::abs(ox+x*pitch-c.gx)+dy;
+                const L move=integral?integerWeight*distance:L(std::llround(weight*distance));
+                current[k]=prefix+price+move+(distance<=limit?0:L(std::llround(joint_excess_weight*(distance-limit))));
+                parent[k]=prefix_id;
+            }
+        } else for (L x = window.low; x <= window.high; ++x) {
             L best = 0;
             int predecessor = -1;
             if (i) {
                 L feasible_end = x-previous_width;
                 L spaced_end = feasible_end-spacing;
-                while (feasible_cursor < previous.size() && previous_low+L(feasible_cursor) <= feasible_end) {
+                while (spacing>0 && feasible_cursor < previous.size() && previous_low+L(feasible_cursor) <= feasible_end) {
                     while (!deficient.empty() && previous[deficient.back()] >= previous[feasible_cursor])
                         deficient.pop_back();
                     deficient.push_back(int(feasible_cursor++));
@@ -105,7 +142,7 @@ void optimize_chain(const Cell *cells, std::vector<PositionWindow> &chain, int l
                 best += pair_cost(window.id, x, right_barrier, cells[right_barrier].x);
             size_t state = size_t(x-window.low);
             current[state] = best + unary(c, x);
-            parents[i][state] = predecessor;
+            parents[offset[i]+state] = predecessor;
         }
         previous.swap(current);
         previous_low = window.low;
@@ -119,7 +156,7 @@ void optimize_chain(const Cell *cells, std::vector<PositionWindow> &chain, int l
     for (size_t i = chain.size(); i-- > 0;) {
         proposal[i] = chain[i].low+predecessor;
         new_pins += risk(cells[chain[i].id], proposal[i]);
-        predecessor = parents[i][predecessor];
+        predecessor = parents[offset[i]+predecessor];
     }
     // 以同一目标全链比较，避免逐单元移动时忽略对邻居的影响。
     for (size_t i = 0; i < chain.size(); ++i) {
@@ -138,7 +175,8 @@ EXPORT void joint_shared(Cell *cells, int n, const L *pins, int np, const L *fix
                         double pin_factor, double edge_factor, const double *weights, double *measured) {
     auto stage_start = std::chrono::steady_clock::now();
     for (int h=1; h<=4; ++h) height_weights[h]=weights[h];
-    std::vector<std::vector<const L *>> master_pins(masters), obstacles(rows);
+    std::vector<std::vector<const L *>> master_pins(masters);
+    std::vector<RowObstacles> obstacles(rows);
     L margin = 0, max_height = 0;
     for (int i = 0; i < np; ++i) {
         const L *p = pins+8*i;
@@ -161,21 +199,26 @@ EXPORT void joint_shared(Cell *cells, int n, const L *pins, int np, const L *fix
     // The seed count and DP consume the same row/master/orientation profiles.
     // Each row is owned by one thread in each pass; only the join separates passes.
     std::vector<std::map<std::pair<L,L>, std::vector<Point>>> row_profiles(rows);
-    auto profile_risk = [&](int y, const Cell &c, L x) {
+    // The seed pass owns the row, then DP just reads the same profile.
+    std::vector<const std::vector<Point>*> cell_profile(n);
+    auto build_profile = [&](int y, const Cell &c) {
         auto &profiles = row_profiles[y];
         auto key = std::make_pair(c.master,c.orientation);
         auto item = profiles.find(key);
         if (item == profiles.end())
             item = profiles.emplace(key, risk_profile(c,c.orientation,ox,oy+c.row*rh,
                 pitch,rh,master_pins[c.master],obstacles[y])).first;
-        return risk_at(item->second,x);
+        return &item->second;
     };
     std::vector<L> seed_by_row(rows,0);
     std::atomic<int> seed_row{0};
     auto count_seed = [&]() {
         for (int y=seed_row.fetch_add(1); y<rows; y=seed_row.fetch_add(1))
             for (int id : row_cells[y])
-                if (cells[id].row==y) seed_by_row[y]+=profile_risk(y,cells[id],cells[id].x);
+                if (cells[id].row==y) {
+                    cell_profile[id]=build_profile(y,cells[id]);
+                    seed_by_row[y]+=risk_at(*cell_profile[id],cells[id].x);
+                }
     };
     std::vector<std::thread> seed_workers;
     for (int i=1; i<std::min(8,rows); ++i) seed_workers.emplace_back(count_seed);
@@ -199,7 +242,7 @@ EXPORT void joint_shared(Cell *cells, int n, const L *pins, int np, const L *fix
         for (int y = next_row.fetch_add(1); y < rows; y = next_row.fetch_add(1)) {
             auto &ids = row_cells[y];
             std::sort(ids.begin(), ids.end(), [&](int a, int b) { return cells[a].x < cells[b].x; });
-            auto risk = [&](const Cell &c, L x) { return profile_risk(y,c,x); };
+            auto risk = [&](const Cell &c, L x) { return risk_at(*cell_profile[&c-cells],x); };
             auto gap = [&](int a, int b) -> L {
                 int right = edge_types[2*a+((cells[a].orientation & 2) ? 0 : 1)];
                 int left = edge_types[2*b+((cells[b].orientation & 2) ? 1 : 0)];
@@ -210,7 +253,7 @@ EXPORT void joint_shared(Cell *cells, int n, const L *pins, int np, const L *fix
             auto flush = [&](int right_barrier) {
                 if (right_barrier >= 0)
                     for (auto &w : chain) w.high = std::min(w.high, cells[right_barrier].x-cells[w.id].width);
-                optimize_chain(cells, chain, left_barrier, right_barrier, risk, gap, positions,
+                optimize_chain(cells, chain, left_barrier, right_barrier, risk, gap, cell_profile, positions,
                     ox, oy, pitch, rh, L(std::llround(limit_rows*rh)), pin_price, edge_weight, row_stats[y].data());
                 chain.clear();
             };

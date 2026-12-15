@@ -23,14 +23,33 @@ struct Cell {
 L floor_div(L value, L pitch) {
     return value / pitch - (value % pitch < 0);
 }
+#include <future>
+#include <unordered_map>
+struct RowObstacles {
+    std::vector<const L *> all;
+    std::map<std::tuple<L,L,L>,std::vector<const L *>> filtered;
+    void push_back(const L *p) { all.push_back(p); }
+    bool empty() const { return all.empty(); }
+    const std::vector<const L *>& overlapping(L layer,L b,L t) {
+        auto key=std::make_tuple(layer,b,t);
+        auto hit=filtered.find(key);
+        if (hit!=filtered.end()) return hit->second;
+        auto &matches=filtered[key];
+        for (auto q:all)
+            if ((q[1]==layer || q[1]==layer+1) && q[3]<t && q[5]>b) matches.push_back(q);
+        return matches;
+    }
+};
 // 按引脚并集生成站点事件。短路和接入作用于同一引脚时也只加一次。
 std::vector<Point> risk_profile(const Cell &cell, L orientation, L origin_x, L y,
                                 L pitch, L row_height, const std::vector<const L *> &pins,
-                                const std::vector<const L *> &obstacles) {
+                    RowObstacles &obstacles) {
     std::vector<Point> events;
-    for (size_t i = 0; i < pins.size();) {
-        const L number = pins[i][1];
-        std::vector<std::pair<L, L>> intervals;
+    if (obstacles.empty()) return events;
+    std::vector<std::pair<L,L>> intervals;
+    for (size_t i=0; i<pins.size();) {
+        const L number=pins[i][1];
+        intervals.clear();
         while (i < pins.size() && pins[i][1] == number) {
             const L *p = pins[i++];
             L l = p[4], b = p[5], r = p[6], t = p[7];
@@ -42,9 +61,7 @@ std::vector<Point> risk_profile(const Cell &cell, L orientation, L origin_x, L y
                 b = cell.height * row_height - p[7];
                 t = cell.height * row_height - p[5];
             }
-            for (const L *q : obstacles) {
-                if ((q[1] != p[3] && q[1] != p[3] + 1) || q[3] >= y + t || q[5] <= y + b)
-                    continue;
+            for (const L *q : obstacles.overlapping(p[3],y+b,y+t)) {
                 L first = floor_div(q[2] - r - origin_x, pitch) + 1;
                 L last = floor_div(q[4] - l - origin_x - 1, pitch);
                 if (first <= last)
