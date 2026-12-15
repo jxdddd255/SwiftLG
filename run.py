@@ -67,7 +67,7 @@ def run_case(input_files, output_file, transport, flip_repair=False):
 
         # Use closer real gaps, then replay remaining over-limit cells.
         placement = repair_tail(design, placement, candidates, input_files, PARAMETERS["edge"])
-        placement = optimize_slots.optimize_slots(design, placement, candidates, working, by_size=True)
+        placement = optimize_slots.optimize_slots(design, placement, candidates, working)
         replayed = time.perf_counter()
 
         # Weight normalization and exact chain DP share a physical-risk cache.
@@ -76,7 +76,7 @@ def run_case(input_files, output_file, transport, flip_repair=False):
         shifted = time.perf_counter()
         row_config = PARAMETERS["row_refinement"]
         placement, row_detail = local_rows.refine(design, placement, candidates,
-            [row_config[k] for k in ("pin", "edge", "wire", "density", "passes", "radius", "max_push")])
+            [row_config[k] for k in ("pin", "edge", "wire", "density", "passes", "max_push")])
         refined = time.perf_counter()
 
         # Optional native mirror scan consumes the same retained input cache.

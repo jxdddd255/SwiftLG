@@ -11,12 +11,9 @@
   "distance": 0.06,
   "congestion": 0.008,
   "activation": 0.0425,
-  "eviction": 0.005,
-  "eviction_count": 0.0703125,
   "joint_pin": 4.0,
   "joint_edge": 1.0,
-  "tail_fraction": 0.256,
-  "tail_wire": 0.0,
+  "tail_fraction": 0.25,
   "anchor": 0.25,
   "event_fraction": 0.5,
   "whole_rounds": 1,
@@ -26,7 +23,6 @@
     "wire": 0.035,
     "density": 1.34,
     "passes": 3,
-    "radius": 3,
     "max_push": 15
   }
 }

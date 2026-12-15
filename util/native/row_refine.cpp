@@ -3,6 +3,7 @@
 #include <chrono>
 using I=int32_t;
 #include "net_boxes.hpp"
+#include "search_order.hpp"
 #include "active_edges.hpp"
 
 // Distances are in DBU. Cap and load store row slices in horizontal DBU.
@@ -19,7 +20,7 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
     const L ox=shape[5],oy=shape[6],pt=shape[7],rh=shape[8];
     const L limit=std::llround(cfg[0]*rh);
     const double util=cfg[1],pin_cost=cfg[2]*rh,edge_cost=cfg[3]*rh,wire=cfg[4],density=cfg[5];
-    const I passes=cfg[6],radius=cfg[7],max_push=cfg[8];
+    const I passes=cfg[6],max_push=cfg[7];
     std::vector<Change> pos(n);
     auto master=[&](I i){return index[2*i];};
     auto width=[&](I i){return tmpl[3*master(i)];};
@@ -259,29 +260,16 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
         const I y=c[0],end=x+width(i);
         if(x<c[3] || end>c[4])return false;
         moves.push_back({i,x,y,cid});
-        I wall=x;
-        for(I k=cut-1;k>=wall;){
-            I j=at(k,y);
-            if(j<0 || j==removed){--k;continue;}
-            if(height(j)!=1 || moves.size()>size_t(max_push))return false;
-            auto p=pos[j];
-            wall-=width(j);
-            if(wall<ch[9*p.cid+3])return false;
-            moves.push_back({j,wall,y,p.cid});
-            k=p.x-1;
-        }
-        wall=end;
-        for(I k=cut;k<wall;){
-            I j=at(k,y);
-            if(j<0 || j==removed){++k;continue;}
-            if(height(j)!=1 || moves.size()>size_t(max_push))return false;
-            auto p=pos[j];
-            if(wall+width(j)>ch[9*p.cid+4])return false;
-            moves.push_back({j,wall,y,p.cid});
-            k=p.x+width(j);
-            wall+=width(j);
-        }
-        return true;
+        return insert_row(x,width(i),cut,removed,
+            [&](I col){return at(col,y);},[&](I j){return pos[j].x;},width,
+            [&](I j,I,I& start) {
+                if(height(j)!=1 || moves.size()>size_t(max_push))return false;
+                const auto p=pos[j];
+                const I *band=ch+9*p.cid;
+                if(start<band[3] || start+width(j)>band[4]) return false;
+                moves.push_back({j,start,y,p.cid});
+                return true;
+            });
     };
     auto bound=[&](I x,I lo,I hi){return std::max(lo,std::min(x,hi));};
     // When a cell leaves a row, the cells abutting that vacancy can
@@ -290,25 +278,17 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
     auto reclaim=[&](I i){
         relief.clear();
         const auto a=pos[i];
-        I free=width(i);
-        double gain=0;
-        for(I sign:{-1,1}){
-            I cursor=sign<0?a.x-1:a.x+width(i),slack=free;
-            for(I k=0;k<6 && slack>0;k++){
-                I j=at(cursor,a.y);
-                if(j<0 || height(j)>1 || pos[j].cid!=a.cid)break;
-                const auto p=pos[j];
-                I shift=std::min(slack,sign*(p.x-gx(j)));
-                if(shift<=0)break;
-                I x=p.x-sign*shift;
-                if(risk(j,x,p.y)>bad[j])break;
-                gain+=d[j]-dist(j,x,p.y);
-                relief.push_back({j,x,p.y,p.cid});
-                if(k==0)free-=shift;
-                slack=shift;
-                cursor+=width(j)*sign;
-            }
-        }
+        L gain=0;
+        slide_into_gap(a.x,width(i),[&](I x){return at(x,a.y);},width,[&](I j,I dir,I slack)->I{
+            const auto p=pos[j];
+            if(height(j)>1 || p.cid!=a.cid) return 0;
+            const I shift=std::min(slack,dir*(gx(j)-p.x));
+            const I x=p.x+dir*shift;
+            if(shift<=0 || risk(j,x,p.y)>bad[j]) return 0;
+            gain+=d[j]-dist(j,x,p.y);
+            relief.push_back({j,x,p.y,p.cid});
+            return shift;
+        });
         return L(gain);
     };
     auto consider=[&](){
@@ -321,7 +301,7 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
         const I j=at(cut,y);
         if(j>=0 && j!=remove){
             const I u=pos[j].x,v=u+width(j);
-            cut=u+v>=x+x+w?u:v;
+            cut=center_cut(x,w,u,v);
             moves.clear();
             const bool fits=insert(i,x,cid,remove,cut);
             if(fits)consider();
@@ -337,8 +317,8 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
     auto exchange=[&](I i,I j){
         const Change a=pos[i],b=pos[j];
         if(height(j)!=1 || domain(i)!=domain(j) || (ro[a.y]&1 && !(sym[master(j)]&4)))return;
-        I x=bound(gx(i),b.x+std::min(0,width(j)-width(i)),b.x+std::max(0,width(j)-width(i)));
-        I u=bound(gx(j),a.x+std::min(0,width(i)-width(j)),a.x+std::max(0,width(i)-width(j)));
+        const auto pair=exchange_slots(a.x,b.x,gx(i),gx(j),width(j)-width(i));
+        const I x=pair.first,u=pair.second;
         if(dist(i,x,b.y)+dist(j,u,a.y)>d[i]+d[j]+pin_cost*(bad[i]+bad[j])+2*rh)return;
         moves.clear();
         if(insert(i,x,b.cid,j,b.x) && insert(j,u,a.cid,i,a.x))evaluate(false);
@@ -401,7 +381,7 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
             const I range=I(rh/pt);
             if(px!=a.x){
                 compact(i,px>a.x?1:-1,false);
-                if(std::abs(px-a.x)<=radius*rh/pt)trial_insert(i,bound(px,ch[9*a.cid+3],ch[9*a.cid+4]-w),a.cid);
+                trial_insert(i,bound(px,ch[9*a.cid+3],ch[9*a.cid+4]-w),a.cid);
             }
             if(util<1 && ((a.x*pt+side/2)%side > side/2-rh-w*pt && (a.x*pt+side/2)%side < side/2+rh)){
                 compact(i,1,true);compact(i,-1,true);
@@ -419,17 +399,12 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
                 if(!best.empty()){moves=best;evaluate(true);++accepted;}
                 continue;
             }
-            const I center=I(std::lround(double(gp[2*i+1]-oy)/rh));
-            const L reach=std::min<L>(radius*rh,d[i]+freed+L(bad[i]*pin_cost)+(congested?rh:0));
-            for(I y=std::max(0,center-radius);y<=std::min(rows-1,center+radius);y++){
-                if(y==a.y || std::abs(oy+y*rh-gp[2*i+1])>reach)continue;
-                if((ro[y]&1) && !(sym[master(i)]&4))continue;
-                for(I cid:options[y]){
-                    const I *c=ch+9*cid;
-                    if(c[2]!=domain(i) || c[4]-c[3]<w)continue;
-                    const I x=bound(px,c[3],c[4]-w);
-                    if(dist(i,x,y)>reach+pt)continue;
-                    if(std::abs(oy+y*rh-gp[2*i+1])>d[i]+freed+bad[i]*pin_cost && y/8==a.y/8)continue;
+            const L reach=std::min<L>(std::max(limit,d[i]),d[i]+freed+L(bad[i]*pin_cost)+(congested?rh:0));
+            near_rows(rows,1,gp[2*i+1]-oy,rh,reach+1,[&](I y,L dy){
+                if(y==a.y || ((ro[y]&1) && !(sym[master(i)]&4)))return;
+                if(dy>d[i]+freed+bad[i]*pin_cost && y/8==a.y/8)return;
+                near_bands(options[y],ch,domain(i),w,px,-1,[&](I cid,const I *c,I x){
+                    if(dist(i,x,y)>reach+pt)return false;
                     trial_insert(i,x,cid);
                     if(bad[i] || dist(i,x,y)+rh/4<d[i])boundaries(i,cid,x-range,x+w+range);
                     const I lo=std::max(c[3],x-I(rh/pt)),hi=std::min(c[4],x+w+I(rh/pt));
@@ -439,8 +414,9 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
                         exchange(i,j);
                         k=pos[j].x+width(j);
                     }
-                }
-            }
+                    return true;
+                });
+            });
             if(!best.empty()){
                 moves=best;
                 report[9]+=moves.size();

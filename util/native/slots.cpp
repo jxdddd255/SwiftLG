@@ -12,6 +12,7 @@
 #include <vector>
 using I = int32_t;
 using L = int64_t;
+#include "search_order.hpp"
 using Clock = std::chrono::steady_clock;
 struct Group {
     std::vector<L> rows;
@@ -92,7 +93,10 @@ EXPORT void optimize_slots(const L *original, const L *xy, const I *cell_index,
                         I j = owner[slots[index].second];
                         if (i == j)
                             continue;
-                        L a = distance(i, assigned[j]), b = distance(j, assigned[i]);
+                        const I u=assigned[i],v=assigned[j];
+                        auto x=exchange_slots(xy[2*u],xy[2*v],original[2*i],original[2*j],L(0));
+                        L a=std::abs(original[2*i]-x.first)+std::abs(original[2*i+1]-xy[2*v+1]);
+                        L b=std::abs(original[2*j]-x.second)+std::abs(original[2*j+1]-xy[2*u+1]);
                         double gain = objective(costs[i]) + objective(costs[j]) - objective(a) - objective(b);
                         if (gain > best_gain && std::max(a, b) <= std::max(costs[i], costs[j])) {
                             best_gain = gain;

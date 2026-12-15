@@ -29,6 +29,8 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
 #include <psapi.h>
 #pragma comment(lib, "psapi.lib")
 struct rusage {
@@ -47,6 +49,7 @@ int getrusage(int, rusage *r) {
 using Clock = std::chrono::steady_clock;
 using I = int32_t;
 using L = long long;
+#include "search_order.hpp"
 using Key = std::pair<double, I>;
 // Network score-loss coefficient remains exactly one. These are relative
 // physical-cost weights; constraints and the event/search budgets are unchanged.
@@ -59,11 +62,8 @@ double movement_cost(double d, double limit, int height) {
 double distance_weight = .02;
 double congestion_weight = .002;
 double activation_weight = .01;
-double eviction_weight = .02;
-double eviction_count_weight = .25;
 I solver_threads = 1;
 double order_anchor_fraction = .5;
-bool joint_near_rescue = false;
 double elapsed(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 bool simplify_flow = false;
 bool reduce_constraints = false;
@@ -133,7 +133,8 @@ struct Scene {
     double rho = .1;
     double movement_limit = -1;
     std::vector<double> horizontal_budget;
-    I origin_y = 0;
+    I origin_x = 0, origin_y = 0;
+    std::vector<I> index,types,strips,orient,flip,channels;
     std::vector<I> original_xy;
     std::vector<Cell> cells;
     std::vector<Resource> resources;
@@ -179,6 +180,11 @@ Scene load_scene(const std::string &root) {
                            xy[2 * i + 1], orig[2 * i] - origin_x});
     }
     s.original_xy = std::move(orig);
+    s.origin_x = origin_x;
+    s.index = std::move(index);
+    s.types = std::move(types);
+    s.strips = std::move(strips);
+    s.orient = npy<I>(root + "/row_orientations.npy","<i4");
     return s;
 }
 struct ChannelTable {
@@ -1308,23 +1314,6 @@ bool reverse_pair(const Scene &s, const ChannelTable &table, const std::vector<I
     ++order_stats.tested;
     return changed;
 }
-// A tall cell and at most one neighboring single per row may change order
-// together. Each outside neighbor stays fixed. Across at most four rows the
-// small set of possible orders can be enumerated exactly.
-struct CrossStats {
-    L tested = 0, feasible = 0, accepted = 0, multiple = 0;
-    double seconds = 0;
-} cross_stats;
-
-template<class Cost> L best_site(L lo, L hi, const Cost &cost) {
-    while (lo < hi) {
-        const L mid = lo + (hi - lo) / 2;
-        if (cost(mid) <= cost(mid + 1)) hi = mid;
-        else lo = mid + 1;
-    }
-    return lo;
-}
-
 // Keep single-row order fixed while moving the tall cell towards its GP.
 // Only the single-row cells along that path are movable. For each possible
 // insertion cut, push outwards just enough to restore non-overlap.
@@ -1349,7 +1338,7 @@ void chain_order(const Scene &s, const Channel &span, std::vector<L> &x,
     L target = std::llround(double(s.cells[tall].anchor)/s.pitch);
     target = std::max<L>(span.left, std::min<L>(target, span.right - w));
     if (start == target) return;
-    bool has_chain = false;
+    size_t single_count = 0;
     for (I k = 0; k < span.h; ++k) {
         auto &b = bands[k];
         const I resource = span.resources[k];
@@ -1376,9 +1365,9 @@ void chain_order(const Scene &s, const Channel &span, std::vector<L> &x,
         b.hi = b.right < 0 ? s.resources[resource].right : x[b.right];
         b.trial.resize(b.ids.size());
         b.current.resize(b.ids.size());
-        has_chain |= b.ids.size() >= 2;
+        single_count += b.ids.size();
     }
-    if (!has_chain) return;
+    if (single_count < 2) return;  // a single neighbor already had its pair test
     ++chain_stats.tested;
     for (I k = 0; k < span.h; ++k)
         target = std::max(bands[k].lo, std::min(target, bands[k].hi-w));
@@ -1403,7 +1392,6 @@ void chain_order(const Scene &s, const Channel &span, std::vector<L> &x,
     for (L t = start; t != target + step; t += step) {
         ++chain_stats.positions;
         L crossed = 0;
-        bool long_move = false;
         double price = move(tall, t);
         std::array<I,4> prev_left{{-1,-1,-1,-1}}, prev_right = prev_left;
         for (I k = 0; k < span.h; ++k) {
@@ -1415,17 +1403,18 @@ void chain_order(const Scene &s, const Channel &span, std::vector<L> &x,
             double row_best = inf;
             I selected_cut = -1;
             for (I cut = lo; cut <= hi; ++cut) {
-                L end = t, begin = t+w;
-                for (I a = cut; a-- > 0;) {
-                    const I i = b.ids[a];
-                    end = b.trial[a] = std::min(x[i], end - s.cells[i].w);
-                }
-                for (I a = cut; a < n; ++a) {
-                    const I i = b.ids[a];
-                    b.trial[a] = std::max(x[i], begin);
-                    begin = b.trial[a] + s.cells[i].w;
-                }
-                if (end < b.lo || begin > b.hi) continue;
+                I left=cut,right=cut,idx=0;
+                if(!insert_cut(t,t+w,[&](I dir,L,I& i,L& old,L& width) {
+                    idx=dir<0?--left:right++;
+                    if(idx<0 || idx>=n) return false;
+                    i=b.ids[idx];
+                    old=x[i];
+                    width=s.cells[i].w;
+                    return true;
+                },[&](I i,I,L& at) {
+                    b.trial[idx]=at;
+                    return at>=b.lo && at+s.cells[i].w<=b.hi;
+                })) continue;
                 double value = 0.;
                 I prior = b.left;
                 L px = prior < 0 ? b.lo : x[prior];
@@ -1453,12 +1442,11 @@ void chain_order(const Scene &s, const Channel &span, std::vector<L> &x,
             if (selected_cut == 0) prev_left[k] = b.left;
             if (selected_cut == n) prev_right[k] = b.right;
             const I count = leftward ? n - selected_cut : selected_cut;
-            long_move |= count >= 2;
             crossed += count;
             price += row_best;
         }
-        if (long_move && std::isfinite(price)) possible = true;
-        if ((t == start || long_move) && price + 1e-7 < best_price) {
+        if (crossed && std::isfinite(price)) possible = true;
+        if ((t == start || crossed) && price + 1e-7 < best_price) {
             best_price = price;
             best_t = t;
             best_crossings = crossed;
@@ -1488,16 +1476,11 @@ void chain_order(const Scene &s, const Channel &span, std::vector<L> &x,
 
 void cross_row_order(const Scene &s, const ChannelTable &table, const std::vector<I> &selected,
                      std::vector<L> &x, std::vector<std::set<std::pair<L, I>>> &rows,
-                     I tall, bool to_left, bool extend = false) {
+                     I tall, bool to_left) {
     const auto &cell = s.cells[tall];
     const auto &span = table.all[selected[tall]];
     const L offset = cell.anchor - x[tall] * s.pitch;
     if (cell.h < 2 || std::llabs(offset) * 2 <= s.pitch || (offset < 0) != to_left) return;
-    struct Band {
-        I left = -1, right = -1, single = -1;
-        L lo = 0, hi = 0;
-    };
-    std::array<Band, 4> band;
     const auto vertical = [&](I i) {
         return std::llabs(L(table.all[selected[i]].row) * s.height + s.origin_y - s.original_xy[2*i+1]);
     };
@@ -1516,127 +1499,9 @@ void cross_row_order(const Scene &s, const ChannelTable &table, const std::vecto
         const I d = s.edge_spacing[edge(i, 1)*s.edge_type_count + edge(j, 0)];
         return s.edge_weight * s.pitch * std::max<L>(0, xi + s.cells[i].w + d - xj);
     };
-    if (extend) {
-        chain_order(s, span, x, rows, tall, to_left, move, gap, vertical);
-        return;
-    }
-    I movable = 0;
-    L low = span.left, high = span.right - cell.w;
-    for (I k = 0; k < cell.h; ++k) {
-        auto &b = band[k];
-        const auto &line = rows[span.resources[k]];
-        const auto at = line.find({x[tall], tall});
-        auto left = at, right = std::next(at);
-        if (to_left && left != line.begin() && s.cells[std::prev(left)->second].h == 1)
-            b.single = (--left)->second;
-        if (!to_left && right != line.end() && s.cells[right->second].h == 1)
-            b.single = (right++)->second;
-        if (left != line.begin()) b.left = std::prev(left)->second;
-        if (right != line.end()) b.right = right->second;
-        const auto &strip = s.resources[span.resources[k]];
-        const L begin = b.left < 0 ? strip.left : x[b.left] + s.cells[b.left].w;
-        const L end = b.right < 0 ? strip.right : x[b.right];
-        low = std::max(low, begin);
-        high = std::min(high, end - cell.w);
-        if (b.single < 0) continue;
-        movable |= 1 << k;
-        const I j = b.single;
-        b.lo = begin;
-        b.hi = end - s.cells[j].w;
-        const double budget = limit - vertical(j);
-        if (limit > 0 && std::llabs(s.cells[j].anchor - x[j]*s.pitch) <= budget) {
-            b.lo = std::max(b.lo, L(std::ceil((s.cells[j].anchor - budget)/s.pitch)));
-            b.hi = std::min(b.hi, L(std::floor((s.cells[j].anchor + budget)/s.pitch)));
-        }
-    }
-    if (!(movable & (movable - 1))) return;
-    ++cross_stats.tested;
-    const L reach = (2*std::llabs(offset)-1)/s.pitch;
-    low = std::max(low, x[tall] + (to_left ? -reach : 1));
-    high = std::min(high, x[tall] + (to_left ? -1 : reach));
-    if (low > high) return;
-
-    // For a fixed order and tall x the single-row subproblems are independent.
-    // Their optimal costs and their sum are discrete convex in tall x.
-    using Sites = std::array<L, 4>;
-    auto score = [&](I before, L t, Sites &sites, bool original) {
-        double cost = move(tall, t);
-        I last_left = -1, last_right = -1;
-        for (I k = 0; k < cell.h; ++k) {
-            const auto &b = band[k];
-            const I j = b.single;
-            const bool first = before & (1<<k);
-            // A pair of tall neighbors can touch on several physical rows.
-            if ((j < 0 || !first) && b.left >= 0 && b.left != last_left) {
-                cost += gap(b.left, x[b.left], tall, t);
-                last_left = b.left;
-            }
-            if ((j < 0 || first) && b.right >= 0 && b.right != last_right) {
-                cost += gap(tall, t, b.right, x[b.right]);
-                last_right = b.right;
-            }
-            if (j < 0) continue;
-            const auto single_cost = [&](L a) {
-                double v = move(j, a);
-                if (first) {
-                    v += gap(j, a, tall, t);
-                    if (b.left >= 0) v += gap(b.left, x[b.left], j, a);
-                } else {
-                    v += gap(tall, t, j, a);
-                    if (b.right >= 0) v += gap(j, a, b.right, x[b.right]);
-                }
-                return v;
-            };
-            const L lo = first ? b.lo : std::max(b.lo, t + cell.w);
-            const L hi = first ? std::min(b.hi, t - s.cells[j].w) : b.hi;
-            sites[k] = original ? x[j] : best_site(lo, hi, single_cost);
-            cost += single_cost(sites[k]);
-        }
-        return cost;
-    };
-    const I old_order = to_left ? movable : 0;
-    Sites best{}, trial{};
-    double best_cost = score(old_order, x[tall], best, true);
-    L best_t = x[tall];
-    I changed = 0;
-    bool feasible = false;
-    for (I flip = movable; flip; flip = (flip - 1) & movable) {
-        I before = old_order ^ flip;
-        L lo = low, hi = high;
-        for (I k = 0; k < cell.h; ++k) {
-            const auto &b = band[k];
-            if (b.single < 0) continue;
-            if (before & (1<<k)) lo = std::max(lo, b.lo + s.cells[b.single].w);
-            else hi = std::min(hi, b.hi - cell.w);
-        }
-        if (lo > hi) continue;
-        feasible = true;
-        const L t = best_site(lo, hi, [&](L z) {return score(before, z, trial, false);});
-        const double price = score(before, t, trial, false);
-        if (price + 1e-7 < best_cost) {
-            best_cost = price;
-            best_t = t;
-            best = trial;
-            changed = flip;
-        }
-    }
-    cross_stats.feasible += feasible;
-    if (!changed) return;
-    ++cross_stats.accepted;
-    cross_stats.multiple += (changed & (changed - 1)) != 0;
-    ++order_stats.changed;
-    for (I k = 0; k < cell.h; ++k) {
-        auto &line = rows[span.resources[k]];
-        const I j = band[k].single;
-        line.erase({x[tall], tall});
-        line.emplace(best_t, tall);
-        if (j < 0) continue;
-        line.erase({x[j], j});
-        x[j] = best[k];
-        line.emplace(x[j], j);
-    }
-    x[tall] = best_t;
+    chain_order(s, span, x, rows, tall, to_left, move, gap, vertical);
 }
+
 void refine_pair_order(const Scene &s, const ChannelTable &table, const std::vector<I> &selected,
                        std::vector<L> &x) {
     const auto began = Clock::now();
@@ -1676,10 +1541,7 @@ void refine_pair_order(const Scene &s, const ChannelTable &table, const std::vec
             if (c.h > 1) {
                 const auto start = Clock::now();
                 cross_row_order(s, table, selected, x, rows, i, backwards);
-                cross_stats.seconds += elapsed(start);
-                const auto prior = Clock::now();
-                cross_row_order(s, table, selected, x, rows, i, backwards, true);
-                chain_stats.seconds += elapsed(prior);
+                chain_stats.seconds += elapsed(start);
             }
         }
     }
@@ -1768,7 +1630,16 @@ FlowResult finish_basic(Graph &g, bool partition = false) {
     I groups = 0, largest = 0;
     return component_flow(oriented, g.lower, g.upper, edges, g.times, groups, largest);
 }
+// The parent can start its independent packing pass once every row is known.
+bool publish_channels = false;
 FlowResult finish(Graph &g, bool partition = false) {
+    if (publish_channels) {
+        std::vector<I> assigned(g.s.cells.size());
+        for (I i = 0; i < I(assigned.size()); ++i)
+            assigned[i] = g.p.ids[i][g.rank[i]];
+        std::cout.write(reinterpret_cast<const char *>(assigned.data()), assigned.size() * sizeof(I));
+        std::cout.flush();
+    }
     auto original = finish_basic(g, partition);
     if (!original.ran)
         return original;
@@ -1795,100 +1666,12 @@ FlowResult finish(Graph &g, bool partition = false) {
 // A final full-cell flow uses the achieved row order, rather than forcing the
 // old GP order back onto the newly inserted cells.
 struct FallbackStats {
-    L removed = 0, inserted = 0, outside_topk = 0, unplaced = 0, channels_tried = 0, evicted = 0,
+    L removed = 0, inserted = 0, outside_topk = 0, unplaced = 0, gap_queries = 0, evicted = 0,
       ripup_candidates = 0, push_attempts = 0, push_inserted = 0, order_recovered = 0;
     double free_index = 0, insertion = 0, refinement = 0, push_seconds = 0;
 } fallback;
-struct FreeSlots {
-    const Scene &s;
-    std::vector<std::map<I, I>> free;
-    explicit FreeSlots(const Scene &scene) : s(scene), free(scene.resources.size()) {
-        for (I i = 0; i < I(s.resources.size()); ++i)
-            free[i][s.resources[i].left] = s.resources[i].right;
-    }
-    void occupy(const Channel &c, I x, I width) {
-        for (I k = 0; k < c.h; ++k) {
-            auto &spans = free[c.resources[k]];
-            auto p = spans.upper_bound(x);
-            --p;
-            I lo = p->first, hi = p->second;
-            spans.erase(p);
-            if (lo < x)
-                spans[lo] = x;
-            if (x + width < hi)
-                spans[x + width] = hi;
-        }
-    }
-    void release(const Channel &c, I x, I width) {
-        for (I k = 0; k < c.h; ++k) {
-            auto &spans = free[c.resources[k]];
-            auto next = spans.lower_bound(x);
-            I lo = x, hi = x + width;
-            if (next != spans.begin()) {
-                auto prev = std::prev(next);
-                if (prev->second == x) {
-                    lo = prev->first;
-                    spans.erase(prev);
-                }
-            }
-            if (next != spans.end() && next->first == x + width) {
-                hi = next->second;
-                spans.erase(next);
-            }
-            spans[lo] = hi;
-        }
-    }
-    I right(const Channel &c, I width, I x) const {
-        while (x <= c.right - width) {
-            I before = x;
-            for (I k = 0; k < c.h; ++k) {
-                const auto &spans = free[c.resources[k]];
-                auto p = spans.upper_bound(x);
-                if (p != spans.begin() && std::prev(p)->second >= x + width)
-                    continue;
-                while (p != spans.end() && p->second - p->first < width)
-                    ++p;
-                if (p == spans.end())
-                    return INT32_MAX;
-                x = p->first;
-            }
-            if (x == before)
-                return x;
-        }
-        return INT32_MAX;
-    }
-    I left(const Channel &c, I width, I x) const {
-        while (x >= c.left) {
-            I before = x;
-            for (I k = 0; k < c.h; ++k) {
-                const auto &spans = free[c.resources[k]];
-                auto p = spans.upper_bound(x);
-                if (p == spans.begin())
-                    return INT32_MIN;
-                --p;
-                while (p->second - p->first < width) {
-                    if (p == spans.begin())
-                        return INT32_MIN;
-                    --p;
-                }
-                x = std::min(x, p->second - width);
-            }
-            if (x == before)
-                return x;
-        }
-        return INT32_MIN;
-    }
-    I nearest(const Cell &cell, const Channel &c) const {
-        I a = std::max(c.left, std::min(I(std::floor(cell.gx)), c.right - cell.w));
-        I b = std::max(c.left, std::min(I(std::ceil(cell.gx)), c.right - cell.w));
-        I l = left(c, cell.w, a), u = right(c, cell.w, b);
-        if (l == INT32_MIN)
-            return u;
-        if (u == INT32_MAX)
-            return l;
-        return std::abs(l - cell.gx) <= std::abs(u - cell.gx) ? l : u;
-    }
-};
+struct Change {I id,x,y,cid;};
+#include "placement_search.hpp"
 // A literal empty gap is stronger than legalizability: fragmented free width
 // may fit after shifting neighbors. Try bounded row-order insertions and prove
 // feasibility by the complete shared-row difference constraints before LEMON.
@@ -1916,11 +1699,9 @@ Insertion find_order_insertion(Graph &g, I cell, const std::vector<std::pair<dou
         }
     }
     Insertion best;
-    I tried = 0;
     const auto &a = g.s.cells[cell];
     for (auto option : options) {
-        if (++tried > 64)
-            break;
+        if (option.first >= best.cost) break;
         const auto &c = g.t.all[option.second];
         std::vector<double> centers;
         for (I k = 0; k < c.h; ++k)
@@ -1963,7 +1744,7 @@ Insertion find_order_insertion(Graph &g, I cell, const std::vector<std::pair<dou
     return best;
 }
 FlowResult finish_with_push(Graph &base, const FlowResult &seed, std::vector<I> selected,
-                            const std::vector<I> &missing) {
+                            const std::vector<I> &missing, const Search &board) {
     auto begin = Clock::now();
     Predictions fixed;
     fixed.ids.resize(base.s.cells.size());
@@ -1990,8 +1771,7 @@ FlowResult finish_with_push(Graph &base, const FlowResult &seed, std::vector<I> 
         std::vector<std::pair<double, I>> options;
         for (I id = 0; id < I(base.t.all.size()); ++id) {
             auto c = base.t.all[id];
-            if (c.h != cell.h || c.region != cell.region || c.right - c.left < cell.w ||
-                (cell.h % 2 == 0 && base.s.pg[c.row] != cell.pg))
+            if (!board.compatible(i,board.channels+9*id))
                 continue;
             bool capacity = true;
             for (I k = 0; k < c.h; ++k) {
@@ -2004,10 +1784,7 @@ FlowResult finish_with_push(Graph &base, const FlowResult &seed, std::vector<I> 
         }
         std::sort(options.begin(), options.end());
         bool done = false;
-        I tries = 0;
         for (auto option : options) {
-            if (++tries > 64)
-                break;
             ++fallback.push_attempts;
             fixed.ids[i][0] = option.second;
             work.bounds(i);
@@ -2111,209 +1888,56 @@ FlowResult finish_with_reinsertion(Graph &g) {
     g.propagate_all(false);
     g.counts.final_bad = g.bad_count();
     auto placed = feasible_core_seed(g);
-    FreeSlots slots(g.s);
-    std::vector<I> selected(g.s.cells.size());
-    for (I i = 0; i < I(g.s.cells.size()); ++i) {
-        selected[i] = g.p.ids[i][g.rank[i]];
-        if (g.active[i])
-            slots.occupy(g.channel(i), I(placed.x[i]), g.s.cells[i].w);
-    }
-    fallback.free_index = elapsed(begin);
-    // Strict priority makes cascades finite: newly evicted cells always have a
-    // lower (height,width,stable-ID) priority than the cell being placed.
-    auto lower_priority = [&](I a, I b) {
-        auto x = g.s.cells[a], y = g.s.cells[b];
-        if (x.h != y.h)
-            return x.h < y.h;
-        if (x.w != y.w)
-            return x.w < y.w;
-        return a > b;
+    const auto &s=g.s;
+    std::vector<I> selected(s.cells.size()), unplaced_cells;
+    for (I i=0;i<I(selected.size());++i) selected[i]=g.p.ids[i][g.rank[i]];
+    const L shape[]={L(s.cells.size()),L(s.types.size()/3),s.rows,L(g.t.all.size()),
+                     L(s.resources.size()),0,s.origin_x,s.origin_y,s.pitch,s.height};
+    const double limit=s.movement_limit>0?s.movement_limit:s.rows;
+    Search board(shape,s.index.data(),s.types.data(),s.original_xy.data(),selected.data(),
+                 s.strips.data(),s.channels.data(),s.pg.data(),s.orient.data(),s.flip.data(),
+                 height_weights,limit);
+    for (I i=0;i<board.n;++i)
+        if (g.active[i]) board.install({i,I(placed.x[i]),g.channel(i).row,selected[i]});
+    fallback.free_index=elapsed(begin);
+    begin=Clock::now();
+    std::sort(pending.begin(),pending.end(),[&](I i,I j) {
+        const auto &a=s.cells[i],&b=s.cells[j];
+        if (a.h!=b.h) return a.h>b.h;
+        if (a.w!=b.w) return a.w>b.w;
+        return i<j;
+    });
+    // A missing target has no old displacement. Compare real rehoming costs
+    // of all blockers, with the same nonrecursive trial as later passes.
+    auto cost=[&](Change p) {
+        return movement_cost(double(board.dist(p))/s.height,limit,board.height(p.id));
     };
-    std::priority_queue<I, std::vector<I>, decltype(lower_priority)> todo(lower_priority);
-    for (I i : pending)
-        todo.push(i);
-    std::vector<L> core_x = placed.x;
-    std::vector<unsigned char> core_active = g.active;
-    std::vector<std::vector<I>> core_members(g.members.size());
-    for (I rid = 0; rid < I(g.members.size()); ++rid)
-        for (auto q : g.members[rid])
-            core_members[rid].push_back(q.second);
-    begin = Clock::now();
-    std::vector<I> visited(g.t.all.size(), -1), unplaced_cells;
-    while (!todo.empty()) {
-        I i = todo.top();
-        todo.pop();
-        auto cell = g.s.cells[i];
-        I chosen = -1, xbest = 0, best_rank = INT32_MAX;
-        double best = 1e100;
-        auto consider = [&](I id) {
-            if (id < 0 || visited[id] == i)
-                return;
-            visited[id] = i;
-            auto c = g.t.all[id];
-            if (c.h != cell.h || c.region != cell.region || c.right - c.left < cell.w ||
-                (cell.h % 2 == 0 && g.s.pg[c.row] != cell.pg))
-                return;
-            double lower = distance(g.s, i, c);
-            if (lower > best + 1e-12)
-                return;
-            ++fallback.channels_tried;
-            I x = slots.nearest(cell, c);
-            if (x == INT32_MIN || x == INT32_MAX)
-                return;
-            double value = movement_cost(std::abs(c.row - cell.gy) + g.s.rho * std::abs(x - cell.gx), g.s.movement_limit, cell.h);
-            I rank = CANDIDATES;
-            for (I k = 0; k < CANDIDATES; ++k)
-                if (g.p.ids[i][k] == id) {
-                    rank = k;
-                    break;
-                }
-            if (value < best - 1e-12 || (std::abs(value - best) <= 1e-12 && rank < best_rank)) {
-                best = value;
-                chosen = id;
-                xbest = x;
-                best_rank = rank;
+    for (I i:pending) {
+        double best=1e100;
+        bool placed_ok=board.improve(i,board.limit,[&]() {
+            double price=0;
+            for (auto p:board.plan) {
+                price+=cost(p);
+                if (p.id!=i) price-=cost(board.pos[p.id]);
             }
-        };
-        for (I k = 0; k < CANDIDATES; ++k)
-            consider(g.p.ids[i][k]);
-        I center = std::max(I(0), std::min(I(std::lround(cell.gy)), g.s.rows - cell.h));
-        for (I d = 0; d < g.s.rows; ++d) {
-            if (d - std::abs(center - cell.gy) > best + 1)
-                break;
-            for (I sign : d ? std::vector<I>{-1, 1} : std::vector<I>{1}) {
-                I row = center + sign * d;
-                if (row < 0 || row + cell.h > g.s.rows || (cell.h % 2 == 0 && g.s.pg[row] != cell.pg))
-                    continue;
-                for (I id : g.t.at[cell.h * g.s.rows + row])
-                    consider(id);
-            }
-        }
-        if (chosen < 0 || (joint_near_rescue && g.s.movement_limit > 0 && best > g.s.movement_limit)) {
-            // 直接空放若已超限，也与近处协同腾位比较；保持原有代价和迁出优先级。
-            double plan_cost = chosen < 0 ? 1e100 : best;
-            std::vector<I> evict;
-            auto plan = [&](I id) {
-                if (id < 0 || visited[id] == -i - 2)
-                    return;
-                visited[id] = -i - 2;
-                auto channel = g.t.all[id];
-                if (channel.h != cell.h || channel.region != cell.region ||
-                    channel.right - channel.left < cell.w ||
-                    (cell.h % 2 == 0 && g.s.pg[channel.row] != cell.pg))
-                    return;
-                if (distance(g.s, i, channel) > plan_cost + 1e-12)
-                    return;
-                I center_x =
-                    std::max(channel.left, std::min(I(std::lround(cell.gx)), channel.right - cell.w));
-                std::vector<I> points{center_x, channel.left, channel.right - cell.w};
-                for (I k = 0; k < channel.h; ++k) {
-                    const auto &members = core_members[channel.resources[k]];
-                    auto at = std::lower_bound(members.begin(), members.end(), center_x,
-                                               [&](I b, I x) { return core_x[b] < x; });
-                    I pos = at - members.begin();
-                    for (I j = std::max(I(0), pos - 4); j < std::min(I(members.size()), pos + 5); ++j) {
-                        I b = members[j];
-                        points.push_back(core_x[b] - cell.w);
-                        points.push_back(core_x[b] + g.s.cells[b].w);
-                    }
-                }
-                std::sort(points.begin(), points.end());
-                points.erase(std::unique(points.begin(), points.end()), points.end());
-                for (I x : points) {
-                    if (x < channel.left || x + cell.w > channel.right)
-                        continue;
-                    ++fallback.ripup_candidates;
-                    bool valid = true;
-                    std::vector<I> blockers;
-                    for (I k = 0; k < channel.h && valid; ++k) {
-                        I rid = channel.resources[k], covered = 0;
-                        const auto &free = slots.free[rid];
-                        auto f = free.upper_bound(x);
-                        if (f != free.begin())
-                            --f;
-                        for (; f != free.end() && f->first < x + cell.w; ++f)
-                            covered +=
-                                std::max(I(0), std::min(x + cell.w, f->second) - std::max(x, f->first));
-                        const auto &members = core_members[rid];
-                        auto at = std::lower_bound(members.begin(), members.end(), x, [&](I b, I left) {
-                            return core_x[b] + g.s.cells[b].w <= left;
-                        });
-                        for (; at != members.end() && core_x[*at] < x + cell.w; ++at) {
-                            I b = *at;
-                            if (!core_active[b])
-                                continue;
-                            if (!lower_priority(b, i)) {
-                                valid = false;
-                                break;
-                            }
-                            covered += std::min<L>(x + cell.w, core_x[b] + g.s.cells[b].w) -
-                                       std::max<L>(x, core_x[b]);
-                            blockers.push_back(b);
-                        }
-                        // Any uncovered part is occupied by an already processed/protected cell.
-                        if (covered != cell.w)
-                            valid = false;
-                    }
-                    if (!valid)
-                        continue;
-                    std::sort(blockers.begin(), blockers.end());
-                    blockers.erase(std::unique(blockers.begin(), blockers.end()), blockers.end());
-                    double cost = movement_cost(std::abs(channel.row - cell.gy) + g.s.rho * std::abs(x - cell.gx), g.s.movement_limit, cell.h) +
-                                  eviction_count_weight * blockers.size();
-                    for (I b : blockers)
-                        cost += eviction_weight * g.s.rho * g.s.cells[b].w * g.s.cells[b].h;
-                    if (cost < plan_cost - 1e-12) {
-                        plan_cost = cost;
-                        chosen = id;
-                        xbest = x;
-                        evict = blockers;
-                        best_rank = CANDIDATES;
-                        for (I rank = 0; rank < CANDIDATES; ++rank)
-                            if (g.p.ids[i][rank] == id) {
-                                best_rank = rank;
-                                break;
-                            }
-                    }
-                }
-            };
-            for (I rank = 0; rank < CANDIDATES; ++rank)
-                plan(g.p.ids[i][rank]);
-            I center = std::max(I(0), std::min(I(std::lround(cell.gy)), g.s.rows - cell.h));
-            for (I d = 0; d < g.s.rows; ++d) {
-                if (d - std::abs(center - cell.gy) > plan_cost + 1)
-                    break;
-                for (I sign : d ? std::vector<I>{-1, 1} : std::vector<I>{1}) {
-                    I row = center + sign * d;
-                    if (row < 0 || row + cell.h > g.s.rows || (cell.h % 2 == 0 && g.s.pg[row] != cell.pg))
-                        continue;
-                    for (I id : g.t.at[cell.h * g.s.rows + row])
-                        plan(id);
-                }
-            }
-            if (chosen >= 0)
-                for (I b : evict) {
-                    slots.release(g.t.all[selected[b]], core_x[b], g.s.cells[b].w);
-                    core_active[b] = 0;
-                    todo.push(b);
-                    ++fallback.evicted;
-                }
-        }
-        if (chosen < 0) {
-            ++fallback.unplaced;
-            unplaced_cells.push_back(i);
-            continue;
-        }
-        selected[i] = chosen;
-        placed.x[i] = xbest;
-        slots.occupy(g.t.all[chosen], xbest, cell.w);
+            if (price<best-1e-12) {best=price;board.best=board.plan;}
+        });
+        if (!placed_ok) {unplaced_cells.push_back(i);continue;}
         ++fallback.inserted;
-        if (best_rank == CANDIDATES)
-            ++fallback.outside_topk;
+        fallback.evicted+=board.best.size()-1;
+        const auto &ids=g.p.ids[i];
+        if (std::find(ids.begin(),ids.end(),board.pos[i].cid)==ids.end()) ++fallback.outside_topk;
     }
+    for (auto p:board.pos) if (p.cid>=0) {
+        selected[p.id]=p.cid;
+        placed.x[p.id]=p.x;
+    }
+    fallback.unplaced=unplaced_cells.size();
+    fallback.ripup_candidates=board.attempts;
+    fallback.gap_queries=board.gaps;
     fallback.insertion = elapsed(begin);
     if (fallback.unplaced) {
-        auto result = finish_with_push(g, placed, selected, unplaced_cells);
+        auto result = finish_with_push(g, placed, selected, unplaced_cells,board);
         g.counts.final_bad = fallback.unplaced;
         return result;
     }
@@ -2526,28 +2150,32 @@ int main(int argc, char **argv) {
         if (argc >= 7) distance_weight = std::stod(argv[6]);
         if (argc >= 8) congestion_weight = std::stod(argv[7]);
         if (argc >= 9) activation_weight = std::stod(argv[8]);
-        if (argc >= 10) eviction_weight = std::stod(argv[9]);
-        if (argc >= 11) eviction_count_weight = std::stod(argv[10]);
-        if (argc >= 12) solver_threads = std::stoi(argv[11]);
-        if (argc >= 13) order_anchor_fraction = std::stod(argv[12]);
-        if (argc >= 14) joint_near_rescue = std::stoi(argv[13]) != 0;
+        if (argc >= 10) solver_threads = std::stoi(argv[9]);
+        if (argc >= 11) order_anchor_fraction = std::stod(argv[10]);
         times.load = elapsed(start);
         start = Clock::now();
         ChannelTable table(s);
         times.channels = elapsed(start);
         start = Clock::now();
         auto p = predictions(s, table, argv[2]);
+        const std::string directory = argv[2];
+        s.flip = npy<I>(directory + "/flip_y.npy", "<i4");
+        s.channels = npy<I>(directory + "/channel_table.npy", "<i4");
         double prediction_load = elapsed(start);
         SweepStats sweep_stats;
         std::vector<I> seed;
-        if (argc < 15 && std::getenv("LEGALIZER_CAPACITY_SWEEP"))
+        if (argc < 12 && std::getenv("LEGALIZER_CAPACITY_SWEEP"))
             seed = seed_capacity(s, table, p, sweep_stats);
         start = Clock::now();
         Graph g(s, table, p, times, count);
         times.activation += elapsed(start);
         I event_limit = argc >= 5 ? std::stoi(argv[4]) : I(s.cells.size() / 8);
         FlowResult result;
-        if (argc < 15) {
+        if (argc < 12) {
+            publish_channels = std::getenv("SWIFTLP_SPLIT_CHANNELS") != nullptr;
+#ifdef _WIN32
+            if (publish_channels) _setmode(_fileno(stdout), _O_BINARY);
+#endif
             for (I i = 0; i < I(seed.size()); ++i) {
                 if (seed[i] != INT32_MIN)
                     g.key[i] = seed[i] + s.cells[i].w * .5;
@@ -2556,7 +2184,7 @@ int main(int argc, char **argv) {
             result = finish_with_reinsertion(g);
         } else {
             // 对最终布局中的全部超限单元复用同一个重放过程，最多一遍。
-            auto seed = npy<I>(argv[14], "<i4");
+            auto seed = npy<I>(argv[11], "<i4");
             Predictions current = p;
             for (I i = 0; i < I(s.cells.size()); ++i) {
                 I id = seed[4 * i + 2], at = 1;
@@ -2624,10 +2252,9 @@ int main(int argc, char **argv) {
                   << (result.ran ? "feasible" : "infeasible_top4") << "\",\"cells\":" << s.cells.size()
                   << ",\"rows\":" << s.rows << ",\"channels\":" << table.all.size()
                   << ",\"event_limit\":" << event_limit
-                  << ",\"coefficients\":{\"network_loss\":1,\"distance\":" << distance_weight
+                  << ",\"coefficients\":{\"distance\":" << distance_weight
                   << ",\"congestion\":" << congestion_weight << ",\"activation\":" << activation_weight
-                  << ",\"eviction\":" << eviction_weight << ",\"edge\":" << s.edge_weight
-                  << ",\"eviction_count\":" << eviction_count_weight << "}"
+                  << ",\"edge\":" << s.edge_weight << "}"
                   << ",\"event_budget_reached\":" << (count.budget ? "true" : "false")
                   << ",\"prediction_load_s\":" << prediction_load << ",\"wall_s\":" << elapsed(begin)
                   << ",\"peak_rss_bytes\":" << L(usage.ru_maxrss) * 1024
@@ -2637,11 +2264,6 @@ int main(int argc, char **argv) {
                   << ",\"positions\":" << chain_stats.positions
                   << ",\"passed\":" << chain_stats.passed
                   << ",\"seconds\":" << chain_stats.seconds << "}"
-                  << ",\"cross_row\":{\"tested\":" << cross_stats.tested
-                  << ",\"feasible\":" << cross_stats.feasible
-                  << ",\"accepted\":" << cross_stats.accepted
-                  << ",\"multiple\":" << cross_stats.multiple
-                  << ",\"seconds\":" << cross_stats.seconds << "}"
                   << ",\"horizontal_L1_dbu\":" << result.objective
                   << ",\"capacity_sweep\":{\"feasible\":" << (sweep_stats.feasible ? "true" : "false")
                   << ",\"overloaded_resources\":" << sweep_stats.overloaded_resources
@@ -2651,14 +2273,14 @@ int main(int argc, char **argv) {
                   << ",\"over_limit\":" << (sweep_stats.placed ? sweep_stats.over_limit : -1)
                   << ",\"seconds\":" << sweep_stats.seconds << "}"
                   << ",\"fallback\":{\"removed\":" << fallback.removed
-                  << ",\"inserted\":" << fallback.inserted << ",\"outside_top16\":" << fallback.outside_topk
+                  << ",\"inserted\":" << fallback.inserted << ",\"outside_initial_candidates\":" << fallback.outside_topk
                   << ",\"unplaced\":" << fallback.unplaced << ",\"evicted_core\":" << fallback.evicted
                   << ",\"ripup_candidates\":" << fallback.ripup_candidates
                   << ",\"push_attempts\":" << fallback.push_attempts
                   << ",\"push_inserted\":" << fallback.push_inserted
                   << ",\"order_recovered\":" << fallback.order_recovered
                   << ",\"push_seconds\":" << fallback.push_seconds
-                  << ",\"channels_tried\":" << fallback.channels_tried
+                  << ",\"gap_queries\":" << fallback.gap_queries
                   << ",\"core_and_free_index_s\":" << fallback.free_index
                   << ",\"insertion_s\":" << fallback.insertion
                   << ",\"full_refinement_s\":" << fallback.refinement << "},\"times\":{";

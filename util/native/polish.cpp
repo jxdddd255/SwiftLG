@@ -16,6 +16,7 @@ static unsigned firstSet(uint32_t word) {
 #include <functional>
 using I = int32_t;
 #include "net_boxes.hpp"
+#include "search_order.hpp"
 struct Place {
     I x, y, o, channel;
 };
@@ -26,18 +27,12 @@ struct Action {
 EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I *out, const I *ch,
                   const I *pg, const I *ro, const I *sym, const I *pad, const L *pins, const L *fixed,
                   const double *term, const double *meta, double *rep) {
-    constexpr int repairRadius = 2;
-    constexpr int sweeps = 4;
+    constexpr int sweeps = 3;
     constexpr double minDistance = 0.5;
-    constexpr int localRadius = 5;
-    constexpr int localAttempts = 6;
-    constexpr double groupWeight = 0.08;
+    constexpr double groupWeight = 0.25;
     constexpr double densityWeight = 0.95;
-    constexpr int routeDepth = 3;
-    constexpr int extendedRadius = 23;
-    constexpr int extendedAttempts = 144;
-    constexpr int repairBudget = 58;
-    constexpr int boundaryRadius = 5;
+    constexpr int repairAttempts = 144;
+    constexpr int repairBudget = 48;
     const int n = shape[0], rows = shape[2], nc = shape[3];
     const L ox = shape[4], oy = shape[5], pt = shape[6], rh = shape[7],
             limit = std::llround(meta[0] * rh);
@@ -120,7 +115,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
     std::vector<I> board(size_t(cols) * rows, -1), bad(n), todo, order(n);
     auto at = [&](I x, I y) { return board[size_t(y) * cols + x]; };
     // One bit per vacant site. Maintain the auxiliary index only while
-    // routing vacancies, including tentative moves and rollbacks.
+    // finding vacancies, including tentative moves and rollbacks.
     const I stride = (cols + 31) / 32 + 1;
     std::vector<uint32_t> vacantBits;
     auto paint = [&](I i, Place p, I val) {
@@ -215,7 +210,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
     // Limit the cost per repaired pin in both placement and score units.
     auto allowance = [&](I i) {
         const double sensitivity = severity * double(n) / (classes * hist[h(i)]);
-        return std::min<double>(repairBudget, 580.0 * weight[i] / sensitivity) * rh * bad[i];
+        return std::min<double>(repairBudget, 10.0 * repairBudget * weight[i] / sensitivity) * rh * bad[i];
     };
     auto deltaD = [&](I i, Place p) { return L(std::llround(weight[i] * (dist(i, p) - d[i]))); };
     const L side = 8 * rh;
@@ -331,20 +326,15 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             I split = cut;
             if (pivot >= 0) {
                 const I l = pos[pivot].x, r = l + span(pivot);
-                split = (bias < 0 || (!bias && l + r < 2 * p.x + span(i))) ? r : l;
+                split = bias<0 ? r : bias>0 ? l : center_cut(p.x,span(i),l,r);
             }
-            for (I dir : {-1, 1}) {
-                I x = dir < 0 ? split - 1 : split, wall = dir < 0 ? p.x : p.x + span(i);
-                while (dir < 0 ? x >= wall : x < wall) {
-                    I j = at(x, y);
-                    if (j < 0) {
-                        x += dir;
-                        continue;
-                    }
+            if(!insert_row(p.x,span(i),split,-1,
+                [&](I col){return at(col,y);},[&](I j){return pos[j].x;},span,
+                [&](I j,I dir,I& start) {
                     if (seen[j] == stamp || moves.size() > 28)
                         return false;
                     Place q = pos[j];
-                    q.x = dir < 0 ? wall - span(j) : wall;
+                    q.x = start;
                     const I *c = ch + 9 * q.channel;
                     auto ok = [&]() {
                         if (q.x < c[3] || q.x + span(j) > c[4])
@@ -373,10 +363,9 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                     if (cost > ceiling + rh)
                         return false;
                     moves.push_back({j, q});
-                    wall = dir < 0 ? q.x : q.x + span(j);
-                    x = dir < 0 ? pos[j].x - 1 : pos[j].x + span(j);
-                }
-            }
+                    start=q.x;
+                    return true;
+                })) return false;
         }
         return true;
     };
@@ -428,6 +417,8 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
         auto a = pos[i];
         if (p.y < a.y + h(i) && p.y + h(i) > a.y && p.x < a.x + span(i) && p.x + span(i) > a.x)
             return false;
+        const auto swapped=exchange_slots(a.x,p.x,gx(i),p.x,0);
+        const I shift=swapped.second-swapped.first;
         for (I y = p.y; y < p.y + h(i); y++) {
             for (I x = p.x; x < p.x + span(i);) {
                 const I j = at(x, y);
@@ -443,7 +434,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                     continue;
                 if (index[2 * i + 1] != index[2 * j + 1])
                     return false;
-                Place q{a.x + b.x - p.x, a.y + b.y - p.y, 0, -1};
+                Place q{b.x + shift, a.y + b.y - p.y, 0, -1};
                 if (!compatible(j, q.y))
                     return false;
                 q.o = base_o(j, q.y);
@@ -475,47 +466,75 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
         Place p = pos[i];
         L saving = 0;
         for (I y = p.y; y < p.y + h(i); y++) {
-            I left = p.x, right = p.x + span(i);
-            for (I dir : {1, -1}) {
-                I boundary = dir > 0 ? right : left;
-                I prev = dir > 0 ? p.x : p.x + span(i);
-                for (I step = 0; step < 6; step++) {
-                    I slot = dir > 0 ? prev - 1 : prev;
-                    if (slot < 0 || slot >= cols)
-                        break;
-                    I j = at(slot, y);
-                    if (j < 0 || h(j) > 1)
-                        break;
-                    Place q = pos[j];
-                    I home = gx(j) - pad[j];
-                    I target = dir > 0 ? std::min(home, boundary - span(j)) : std::max(home, boundary);
-                    if ((target - q.x) * dir <= 0)
-                        break;
-                    const auto c = ch + 9 * q.channel;
-                    q.x = target;
-                    if (q.x < c[3] || q.x + span(j) > c[4] || !clean(j, q) || dist(j, q) >= d[j])
-                        break;
-                    if (!step) {
-                        if (dir > 0)
-                            left = q.x + span(j);
-                        else
-                            right = q.x;
-                    }
-                    saving -= deltaD(j, q);
-                    relief.push_back({j, q});
-                    prev = pos[j].x + (dir > 0 ? 0 : span(j));
-                    boundary = q.x + (dir > 0 ? 0 : span(j));
-                }
-            }
+            slide_into_gap(p.x,span(i),[&](I x){return x<0||x>=cols?-1:at(x,y);},span,
+                           [&](I j,I dir,I slack)->I {
+                if(h(j)>1) return 0;
+                Place q=pos[j];
+                const I shift=std::min(slack,dir*(gx(j)-pad[j]-q.x));
+                if(shift<=0) return 0;
+                q.x+=dir*shift;
+                const auto c=ch+9*q.channel;
+                if(q.x<c[3] || q.x+span(j)>c[4] || !clean(j,q) || dist(j,q)>=d[j]) return 0;
+                saving-=deltaD(j,q);
+                relief.push_back({j,q});
+                return shift;
+            });
         }
         return saving;
     };
-    std::vector<I> nearRow(n, -1);
-    std::vector<L> lower(n);
-    std::vector<std::vector<I>> byType(domains.size() * 5);
-    for (I id = 0; id < nc; id++)
-        byType[domains.at(ch[9 * id + 2]) * 5 + ch[9 * id + 1]].push_back(id);
-    auto relocate = [&](I i, bool heal, int rad) {
+    // Pin-clean positions may spend the saved violation cost, while a
+    // displacement pass can spend only the movement recovered by its chain.
+    auto budget=[&](I i,L credit) {
+        const L cap=std::min(peak,std::max(d[i],limit));
+        return std::min(cap,d[i]+L(std::ceil(std::max<L>(0,credit)/weight[i])));
+    };
+    // A pin can become clear strictly inside a vacancy. Otherwise test
+    // the projection, nearby sites, and touching or flush edges.
+    std::vector<I> anchors;
+    anchors.reserve(32);
+    auto sites = [&](I i,const L &reach,const std::function<void(Place)> &callback) {
+        const I px=gx(i)-pad[i];
+        near_rows(rows,h(i),gp[2*i+1]-oy,rh,reach+1,[&](I y,L dy) {
+            if (dy>reach || !compatible(i,y)) return;
+            near_bands(bands[h(i)*rows+y],ch,index[2*i+1],span(i),px,-1,[&](I cid,const I *c,I x){
+                if (dist(i,{x,y,base_o(i,y),cid})>reach) return false;
+                auto offer=[&](I u) {
+                    Place p{u,y,base_o(i,y),cid};
+                    if (dist(i,p)>reach) return;
+                    if (clean(i,p) && allowed(i,p)) callback(p);
+                };
+                if (bad[i]) {
+                    offer(x);
+                    for (I step=1;dy+(step-1)*pt<=reach;++step) {
+                        if (x-step<c[3] && x+step+span(i)>c[4]) break;
+                        if (x-step>=c[3]) offer(x-step);
+                        if (x+step+span(i)<=c[4]) offer(x+step);
+                    }
+                    return true;
+                }
+                anchors.clear();
+                // The final step toward the projection can open a new gap
+                // even if the projection itself would require a long push.
+                for (I dir : {-1,1}) anchors.push_back(x+dir);
+                for (I r=y;r<y+h(i);++r) for (I u=x;u<x+span(i);) {
+                    const I j=at(u,r);
+                    if (j<0) {++u;continue;}
+                    anchors.push_back(pos[j].x-span(i));
+                    anchors.push_back(pos[j].x+span(j));
+                    // A rectangular exchange can cover its neighbor exactly.
+                    if (span(j)<=span(i)) {
+                        anchors.push_back(pos[j].x);
+                        anchors.push_back(pos[j].x+span(j)-span(i));
+                    }
+                    u=pos[j].x+span(j);
+                }
+                contact_sites(x,span(i),c[3],c[4],anchors);
+                for (I u:anchors) offer(u);
+                return true;
+            });
+        });
+    };
+    auto relocate = [&](I i, bool heal) {
         const Place prev = pos[i];
         const L saving = heal ? 0 : reclaim(i);
         paint(i, prev, -1);
@@ -545,120 +564,38 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                 best = moves;
             }
         };
-        const I target = gx(i) - pad[i];
-        I y0 = std::min(rows - 1, std::max(0, gy(i)));
-        if (!heal && d[i] > rh * 2) {
-            if (nearRow[i] < 0) {
-                L shortest = INT64_MAX;
-                for (I id : byType[domains.at(index[2 * i + 1]) * 5 + h(i)]) {
-                    const I *c = ch + 9 * id;
-                    if (c[1] != h(i) || c[2] != index[2 * i + 1] || c[4] - c[3] < span(i) ||
-                        !compatible(i, c[0]))
-                        continue;
-                    const I x = std::max(c[3], std::min(target, c[4] - span(i)));
-                    L distance = dist(i, {x, c[0], base_o(i, c[0]), id});
-                    if (distance < shortest) {
-                        shortest = distance;
-                        y0 = c[0];
-                    }
-                }
-                nearRow[i] = y0;
-                lower[i] = shortest;
+        L reach=budget(i,heal?L(allowance(i)):saving);
+        sites(i,reach,[&](Place p) {
+            if (!heal && p.x==prev.x && p.y==prev.y) return;
+            const L delta=deltaD(i,p);
+            const L credit=heal?rh/2:saving;
+            if (delta>=best_cost+credit) return;
+            const bool free=free_at(i,p);
+            if (!free && (heal || delta<best_cost)) {
+                L cost=delta;
+                moves.clear();
+                if (trade(i,p,cost)) submit(p,cost);
             }
-            y0 = nearRow[i];
-            if (lower[i] >= d[i]) {
-                paint(i, prev, i);
-                return;
+            const I tries = !free && (heal || h(i)>1) ? 3 : 1;
+            for (I a=0;a<tries;++a) {
+                L cost=delta;
+                moves.clear();
+                if (free || squeeze(i,p,a==0?0:a==1?-1:1,cost,best_cost)) submit(p,cost);
             }
-            if (lower[i] >= rh * 2)
-                rad = I(boundaryRadius);
-        }
-        for (I offset = 0; offset <= rad; offset++) {
-            if (offset && (offset - 1) * rh > d[i] + best_cost + rh / 2 + saving)
-                break;
-            for (I sign : {-1, 1}) {
-                if (sign == 1 && offset == 0)
-                    continue;
-                I y = y0 + sign * offset;
-                if (y < 0 || y + h(i) > rows || !compatible(i, y))
-                    continue;
-                L vy = std::abs(oy + rh * y - gp[2 * i + 1]);
-                if (vy > d[i] + best_cost + rh / 2 + saving)
-                    continue;
-                for (I cid : bands[h(i) * rows + y]) {
-                    const I *c = ch + 9 * cid;
-                    if (c[2] != index[2 * i + 1] || c[4] - c[3] < span(i))
-                        continue;
-                    const I start = std::max(c[3], std::min(target, c[4] - span(i)));
-                    const I steps = I(std::min<L>(heal ? rad * rh / pt : rh / pt,
-                                                  (d[i] + best_cost + saving + rh / 2 - vy) / pt + 1));
-                    for (I t = 0; t <= 2 * steps; t++) {
-                        if (!heal && t > 4 && (t % 4 > 1))
-                            continue;
-                        I x = start + ((t & 1) ? -1 : 1) * ((t + 1) / 2);
-                        if (x < c[3] || x + span(i) > c[4] || (!heal && x == prev.x && y == prev.y))
-                            continue;
-                        Place p{x, y, base_o(i, y), cid};
-                        if (!clean(i, p) || !allowed(i, p))
-                            continue;
-                        L delta = deltaD(i, p);
-                        if (delta >= best_cost + (heal ? rh / 2 : saving))
-                            continue;
-                        bool free = free_at(i, p);
-                        if (!free && (heal || delta < best_cost)) {
-                            L cost = delta;
-                            moves.clear();
-                            if (trade(i, p, cost))
-                                submit(p, cost);
-                        }
-                        int tries = free ? 1 : heal ? 3 : 1;
-                        for (I a = 0; a < tries; a++) {
-                            L cost = delta;
-                            moves.clear();
-                            if (!free && !squeeze(i, p, a == 0 ? 0 : a == 1 ? -1 : 1, cost, best_cost))
-                                continue;
-                            submit(p, cost);
-                        }
-                    }
-                }
-            }
-        }
+            // deltaD is rounded; retain one DBU of slack on the price bound.
+            reach=std::min(reach,d[i]+L(std::ceil(double(best_cost+credit+1)/weight[i]))+pad[i]*pt);
+        });
         apply(i);
     };
-    auto sites = [&](I i, I rad, const std::function<void(Place)> &callback) {
-        const I px = gx(i) - pad[i], py = gy(i), rx = rad * rh / pt;
-        for (I y = std::max(0, py - rad); y <= std::min(rows - h(i), py + rad); y++)
-            if (compatible(i, y))
-                for (I cid : bands[h(i) * rows + y]) {
-                    const I *c = ch + 9 * cid;
-                    if (c[2] != index[2 * i + 1])
-                        continue;
-                    for (I x = std::max(c[3], px - rx); x <= std::min(c[4] - span(i), px + rx); ++x) {
-                        Place p{x, y, base_o(i, y), cid};
-                        if (clean(i, p) && allowed(i, p))
-                            callback(p);
-                    }
-                }
-    };
     // Jump past occupied intervals when searching a free spot for a blocker.
-    auto vacant = [&](I i, I rad, Place &target) {
-        I px = gx(i) - pad[i], py = gy(i);
-        L bestDist = std::min({limit, peak, rad * rh}) + 1;
+    auto vacant = [&](I i, L reach, Place &target) {
+        const I px = gx(i) - pad[i];
+        L bestDist = std::min({limit, peak, reach}) + 1;
         bool found = false;
-        for (I offset = 0; offset <= rad && (offset - 1) * rh < bestDist; offset++)
-            for (I sign : {-1, 1}) {
-                if (!offset && sign < 0)
-                    continue;
-                const I y = py + sign * offset;
-                if (y < 0 || y + h(i) > rows || !compatible(i, y))
-                    continue;
-                const L vertical = std::abs(oy + rh * y - gp[2 * i + 1]);
-                if (vertical >= bestDist)
-                    continue;
-                for (I cid : bands[h(i) * rows + y]) {
-                    const I *c = ch + 9 * cid;
-                    if (c[2] != index[2 * i + 1])
-                        continue;
+        near_rows(rows,h(i),gp[2*i+1]-oy,rh,bestDist,[&](I y,L vertical) {
+                if (!compatible(i,y)) return;
+                near_bands(bands[h(i)*rows+y],ch,index[2*i+1],span(i),px,-1,[&](I cid,const I *c,I x0){
+                    if(dist(i,{x0,y,base_o(i,y),cid})>=bestDist+pad[i]*pt) return false;
                     const I radius = 1 + (bestDist - vertical) / pt + pad[i];
                     // Intersect all rows. A run of w consecutive one bits
                     // admits a width-w cell. Enumerate legal starts in x order.
@@ -680,6 +617,13 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                                 if (site > hi)
                                     break;
                                 Place p{site, y, base_o(i, y), cid};
+                                // A mirror can save at most pad sites. Beyond the GP
+                                // even that lower bound increases toward the right.
+                                if (dist(i,p)-pad[i]*pt >= bestDist) {
+                                    if(site >= gx(i)) return true;
+                                    starts &= starts-1;
+                                    continue;
+                                }
                                 if (clean(i, p) && dist(i, p) < bestDist) {
                                     target = p;
                                     bestDist = dist(i, p);
@@ -688,7 +632,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                                 starts &= starts - 1;
                             }
                         }
-                        continue;
+                        return true;
                     }
                     for (I x = std::max(c[3], px - radius); x <= std::min(c[4] - span(i), px + radius);) {
                         I next = x;
@@ -711,11 +655,12 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                             found = true;
                         }
                     }
-                }
-            }
+                return true;
+                });
+        });
         return found;
     };
-    auto blockers = [&](I i, Place p, std::vector<I> &group) {
+    auto blockers = [&](I i, Place p, std::vector<I> &group, I cap) {
         ++stamp;
         group.clear();
         for (I y = p.y; y < p.y + h(i); y++)
@@ -726,158 +671,123 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                     continue;
                 }
                 if (seen[j] != stamp) {
+                    if(I(group.size())==cap || !can_yield(h(i),h(j))) return false;
                     seen[j] = stamp;
                     group.push_back(j);
                 }
                 x = pos[j].x + span(j);
             }
+        return true;
     };
-    std::vector<Action> pending, packing;
+    // A gap must be pin-clean at this stage. If none exists, propagate the
+    // vacancy by another joint move, keeping earlier placements locked.
+    std::vector<Action> lifted, placed;
+    std::vector<I> visited(n);
     std::vector<char> locked(n);
-    // Route a vacancy backwards through one-occupant insertions. Every
-    // tentative placement in the path occupies the board during the search.
-    std::vector<I> visits(n);
-    I searchId = 0, available = 0;
-    std::function<bool(I, I, I)> route = [&](I i, I rad, I depth) {
-        if (!available || visits[i] == searchId)
-            return false;
-        visits[i] = searchId;
+    auto lift=[&](I j) {
+        lifted.push_back({j,pos[j]});
+        paint(j,pos[j],-1);
+    };
+    auto put=[&](Action a) {
+        placed.push_back({a.i,pos[a.i]});
+        pos[a.i]=a.p;
+        paint(a.i,a.p,a.i);
+        locked[a.i]=1;
+    };
+    auto restore=[&](size_t start,size_t holes) {
+        while(placed.size()>start) {
+            const auto a=placed.back();
+            placed.pop_back();
+            paint(a.i,pos[a.i],-1);
+            pos[a.i]=a.p;
+            locked[a.i]=0;
+        }
+        while(lifted.size()>holes) {
+            const auto a=lifted.back();
+            lifted.pop_back();
+            paint(a.i,a.p,a.i);
+        }
+    };
+    auto priority=[&](I j){return weight[j];};
+    I searchId=0,available=0;
+    std::function<bool(I,L,int)> fill=[&](I i,L reach,int depth) {
+        if(!available || visited[i]==searchId) return false;
+        visited[i]=searchId;
         --available;
         Place gap;
-        if (vacant(i, rad, gap)) {
-            packing.push_back({i, gap});
-            return true;
-        }
-        if (depth == 0)
-            return false;
-        struct Link {
-            L price;
-            I j;
-            Place p;
-        };
-        std::vector<Link> links;
-        const I rx = std::min(rad, depth >= 2 ? 3 : 2);
-        sites(i, rx, [&](Place p) {
-            I j = -1;
-            for (I y = p.y; y < p.y + h(i); y++) {
-                for (I x = p.x; x < p.x + span(i);) {
-                    I a = at(x, y);
-                    if (a < 0) {
-                        x++;
-                        continue;
-                    }
-                    if ((j >= 0 && a != j) || locked[a] || visits[a] == searchId || h(a) > h(i))
-                        return;
-                    j = a;
-                    x = pos[a].x + span(a);
-                }
-            }
-            if (j < 0)
-                return;
-            L price = dist(i, p) - std::min(d[j], rh) + pt * (span(j) - span(i));
-            links.push_back({price, j, p});
+        if(vacant(i,reach,gap)) {put({i,gap});return true;}
+        if(!depth) return false;
+        struct Link { L price; I j; Place p; };
+        std::vector<Link> choices;
+        std::vector<I> group;
+        sites(i,reach,[&](Place p) {
+            if(!blockers(i,p,group,1) || group.empty()) return;
+            const I j=group[0];
+            if(locked[j] || visited[j]==searchId) return;
+            choices.push_back({dist(i,p)-std::min(d[j],rh)+pt*(span(j)-span(i)),j,p});
         });
-        std::sort(links.begin(), links.end(),
-                  [](const Link &a, const Link &b) { return a.price < b.price; });
-        I tries = 0;
-        for (auto link : links) {
-            const I j = link.j;
-            if (visits[j] == searchId)
-                continue;
-            if (tries++ >= 6 || !available)
-                break;
-            Place before = pos[i];
-            paint(j, pos[j], -1);
-            pos[i] = link.p;
-            paint(i, pos[i], i);
-            locked[i] = 1;
-            bool found = route(j, rad, depth - 1);
-            locked[i] = 0;
-            paint(i, pos[i], -1);
-            pos[i] = before;
-            paint(j, pos[j], j);
-            if (found) {
-                packing.push_back({i, link.p});
-                return true;
-            }
+        std::sort(choices.begin(),choices.end(),[](const Link &a,const Link &b){return a.price<b.price;});
+        I tries=0;
+        for(const auto &link:choices) {
+            if(visited[link.j]==searchId) continue;
+            if(++tries>6 || !available) break;
+            const size_t start=placed.size(),holes=lifted.size();
+            group.assign(1,link.j);
+            if(rehome_group(Action{i,link.p},group,priority,lift,put,
+                            [&](I j){return fill(j,reach,depth-1);})) return true;
+            restore(start,holes);
         }
         return false;
     };
-    auto eject = [&](I i, I rad, I attempts) {
+    auto eject = [&](I i, I attempts) {
+        L reach=budget(i,L(allowance(i)));
         struct Option {
             L cost;
             Place p;
         };
         std::vector<Option> opts;
+        auto cheaper=[](const Option &a,const Option &b) {
+            return std::tie(a.cost,a.p.y,a.p.x)<std::tie(b.cost,b.p.y,b.p.x);
+        };
         std::vector<I> group;
         paint(i, pos[i], -1);
-        sites(i, rad, [&](Place p) {
-            blockers(i, p, group);
+        sites(i, reach, [&](Place p) {
+            if(!blockers(i,p,group,max_blockers)) return;
             L cost = dist(i, p);
             for (I j : group)
                 cost += rh * (1 + h(j) * h(j)) / 3 + span(j) * span(j) * pt / 6;
-            opts.push_back({cost, p});
+            const Option entry{cost,p};
+            if (I(opts.size())==attempts) {
+                if (!cheaper(entry,opts.front())) return;
+                std::pop_heap(opts.begin(),opts.end(),cheaper);
+                opts.pop_back();
+            }
+            opts.push_back(entry);
+            std::push_heap(opts.begin(),opts.end(),cheaper);
+            // Obstacle charges are nonnegative. No farther site can enter
+            // the shortlist once its own displacement exceeds the last price.
+            if (I(opts.size())==attempts) reach=std::min(reach,opts.front().cost+pad[i]*pt);
         });
-        I count = std::min<I>(opts.size(), attempts);
-        std::partial_sort(opts.begin(), opts.begin() + count, opts.end(),
-                          [](Option a, Option b) { return a.cost < b.cost; });
+        const I count=I(opts.size());
+        std::sort_heap(opts.begin(),opts.end(),cheaper);
         best.clear();
         L bestCost = INT64_MAX;
-        std::vector<Place> saved;
+        const L credit=L(allowance(i));
         for (int t = 0; t < count; t++) {
             Place p = opts[t].p;
-            blockers(i, p, group);
-            std::sort(group.begin(), group.end(),
-                      [&](I a, I b) { return h(a) * span(a) > h(b) * span(b); });
-            for (I j : group)
-                paint(j, pos[j], -1);
-            pending.clear();
-            saved.clear();
-            auto put = [&](I j, Place q) {
-                pending.push_back({j, q});
-                saved.push_back(pos[j]);
-                pos[j] = q;
-                paint(j, q, j);
-                locked[j] = 1;
-            };
-            put(i, p);
-            L price = deltaD(i, p);
-            bool ok = true;
-            for (I j : group) {
+            if(!blockers(i,p,group,max_blockers)) continue;
+            bool ok=rehome_group(Action{i,p},group,priority,lift,put,[&](I j) {
                 ++searchId;
-                available = 18;
-                packing.clear();
-                route(j, rad, routeDepth);
-                if (packing.empty()) {
-                    ok = false;
-                    break;
-                }
-                for (auto a : packing)
-                    if (a.i != j)
-                        paint(a.i, pos[a.i], -1);
-                for (auto a : packing) {
-                    price += deltaD(a.i, a.p);
-                    put(a.i, a.p);
-                }
-            }
-            for (size_t k = 0; k < pending.size(); k++) {
-                I j = pending[k].i;
-                paint(j, pos[j], -1);
-                pos[j] = saved[k];
-                locked[j] = 0;
-            }
-            for (auto a : pending)
-                if (a.i != i)
-                    paint(a.i, pos[a.i], a.i);
-            for (I j : group)
-                paint(j, pos[j], j);
-            if (ok) {
-                moves = pending;
-                price += binCost(false);
-                if (price < bestCost) {
-                    best = pending;
-                    bestCost = price;
-                }
+                available=18;
+                return fill(j,budget(j,credit),3);
+            });
+            moves.clear();
+            if(ok) for(auto a:placed) moves.push_back({a.i,pos[a.i]});
+            restore(0,0);
+            if(ok) {
+                L price=binCost(false);
+                for(const auto &a:moves) price+=deltaD(a.i,a.p);
+                if(price<bestCost) {bestCost=price;best=moves;}
             }
             if (bestCost < 2 * rh || (bestCost < INT64_MAX && t >= 2))
                 break;
@@ -929,7 +839,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
     };
     for (I i : todo)
         if (bad[i])
-            relocate(i, true, int(repairRadius));
+            relocate(i, true);
     if (!todo.empty()) {
         vacantBits.resize(size_t(rows) * stride);
         work = 0;
@@ -950,16 +860,13 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
     }
     for (I i : todo)
         if (bad[i])
-            eject(i, int(localRadius), int(localAttempts));
-    for (I i : todo)
-        if (bad[i])
-            eject(i, int(extendedRadius), int(extendedAttempts));
+            eject(i, int(repairAttempts));
 
     vacantBits.clear();
     for (pass = 1; pass <= sweeps; pass++) {
         for (I i : order)
             if (!bad[i] && d[i] > L(minDistance * rh) && active(i))
-                relocate(i, false, 2);
+                relocate(i, false);
         slide(1);
         slide(-1);
         std::reverse(order.begin(), order.end());

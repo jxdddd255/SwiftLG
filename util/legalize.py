@@ -1,5 +1,6 @@
 """Conflict repair and fixed-row/order placement using the adopted LEMON backend."""
 import json
+import time
 import numpy as np
 from util.native_tools import PARAMETERS, run_native
 
@@ -13,8 +14,7 @@ def legalizer_arguments(design, working_directory, output_file):
     count = len(design["arrays"]["cell_xy"])
     return [design["compact_directory"], working_directory / "predictions", output_file,
         int(count * PARAMETERS["event_fraction"]), PARAMETERS["edge"], PARAMETERS["distance"],
-        PARAMETERS["congestion"], PARAMETERS["activation"], PARAMETERS["eviction"],
-        PARAMETERS["eviction_count"], 8, PARAMETERS["anchor"], 1]
+        PARAMETERS["congestion"], PARAMETERS["activation"], 8, PARAMETERS["anchor"]]
 
 
 def legalize(design, candidates, working_directory):
@@ -28,7 +28,21 @@ def legalize(design, candidates, working_directory):
     np.save(predictions / "ids.npy", candidates["channel_ids"])
     np.save(predictions / "score_loss.npy", candidates["score_losses"])
     np.save(predictions / "channel_table.npy", candidates["channel_table"])
+    np.save(predictions / "flip_y.npy", design["template_flip_y"].astype(np.int32))
     output = working_directory / "placement.npy"
-    detail = run_native("legalize", legalizer_arguments(design, working_directory, output))
+    from util.repair_tail import propose_batch
+    args = legalizer_arguments(design, working_directory, output)
+    args[8] = 7  # one CPU is reserved for the parent's independent batch
+    n = len(design["arrays"]["cell_xy"])
+
+    def on_channels(stream):
+        data = stream.read(n * 4)
+        if len(data) != n * 4:
+            return  # let run_native report the solver failure
+        start = time.perf_counter()
+        propose_batch(design, candidates, np.frombuffer(data, dtype=np.int32))
+        design["batch_seconds"] = time.perf_counter() - start
+
+    detail = run_native("legalize", args, on_channels)
     design["backend_statistics"] = json.loads(detail)
     return np.load(output, allow_pickle=False)
