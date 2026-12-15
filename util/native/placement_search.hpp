@@ -57,7 +57,7 @@ struct EmptyIntervals {
                     x=std::min(x,at->second-width);
                 }
             }
-            if (x==previous) return x;
+            if (x==previous || channel[1]==1) return x;
         }
         return search_right ? NO_RIGHT:NO_LEFT;
     }
@@ -147,6 +147,33 @@ struct Search {
             const I lo=bound==INT64_MAX?c[3]:I(std::max<L>(c[3],L(std::ceil(double(gx-room)/pitch))));
             const I hi=bound==INT64_MAX?c[4]-w:I(std::min<L>(c[4]-w,L(std::floor(double(gx+room)/pitch))));
             const I x=clamp_site(start,lo,hi);
+            if (lo > hi) return;
+            // In a single physical row the predecessor and successor of x
+            // share the same binary search. Keep the original left-first ties.
+            if (c[1] == 1) {
+                const auto &line = space.spans[c[5]];
+                ++gaps;
+                if (line.empty()) return;
+                auto right = std::upper_bound(line.begin(), line.end(), EmptyIntervals::Gap{x, NO_RIGHT});
+                auto consider = [&](I u) {
+                    const L d = distance(i, u, c[0]);
+                    if (d < bound) {choice = {i,u,c[0],id}; bound = d;}
+                };
+                for (auto left = right; left != line.begin();) {
+                    --left;
+                    if (left->second - w < lo) break;
+                    if (left->first + w > left->second) continue;
+                    const I u = std::min(x, left->second - w);
+                    consider(u);
+                    if (u == x) return;
+                    break;
+                }
+                ++gaps;
+                for (; right != line.end() && right->first <= hi; ++right) {
+                    if (right->first + w <= right->second) {consider(right->first); break;}
+                }
+                return;
+            }
             for (bool right:{false,true}) {
                 ++gaps;
                 const I u=space.nearest(c,w,x,right,lo,hi);

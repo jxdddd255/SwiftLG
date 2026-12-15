@@ -46,6 +46,30 @@ struct NetBoxes {
         for (auto &net:nets) gp+=net.current.length();
         length=gp;
     }
+    struct Origin { I orientation; L x, y; };
+    static XY project(const double *q, Origin p) {
+        return {std::trunc(p.x + ((p.orientation & 2) ? q[6] - q[4] : q[4])),
+                std::trunc(p.y + ((p.orientation & 1) ? q[7] - q[5] : q[5]))};
+    }
+    // Initialize a complete placement in net order. Each pin is read once,
+    // and fixed terminals keep their input coordinates. Subsequent moves use
+    // stage/finish to revisit only incident nets.
+    template<class Locate>
+    void initialize(Locate locate) {
+        double delta = 0;
+        for (auto &net : nets) {
+            if (net.begin < 0) continue;
+            Box box;
+            for (I a = net.begin; a < net.end; ++a) {
+                const double *q = pins + 8*a;
+                if (q[1] >= 0) current[a] = trial[a] = project(q, locate(I(q[1])));
+                box.add(current[a]);
+            }
+            delta += box.length() - net.current.length();
+            net.current = box;
+        }
+        length += delta;
+    }
     void stage(I id,I orientation,L x,L y) {
         for (I j=offsets[id];j<offsets[id+1];++j) {
             const I a=endpoints[j];
@@ -57,8 +81,7 @@ struct NetBoxes {
                 net.touched=true;
                 net.trial=net.current;
             }
-            const XY point={std::trunc(x+((orientation&2)?q[6]-q[4]:q[4])),
-                            std::trunc(y+((orientation&1)?q[7]-q[5]:q[5]))};
+            const XY point = project(q, {orientation, x, y});
             const auto &b=net.current;
             const XY old=current[a];
             net.shrink |= (old.x==b.lx && point.x>old.x) || (old.x==b.hx && point.x<old.x) ||

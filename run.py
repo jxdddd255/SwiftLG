@@ -1,7 +1,7 @@
 """Four competition inputs to one legalized DEF, without a learned model."""
 import os
 for name in ["OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS"]:
-    os.environ[name] = "8"
+    os.environ[name] = "8" if name == "OMP_NUM_THREADS" else "1"
 os.environ["OMP_MAX_ACTIVE_LEVELS"] = "1"
 
 import argparse
@@ -10,15 +10,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 
-from util import finish, geometry, allocate_channels, optimize_slots, optimize_pins, flip_orientation, local_rows
-from util.input_io import preload_library, read_input, prepare_design, write_def
-from util.legalize import legalize
-from util.repair_tail import repair_tail
+from util.input_io import read_raw, read_input, prepare_design, write_def
 from util.native_tools import PARAMETERS, PROJECT_ROOT
 
 
 def preload_libraries(flip_repair=False):
-    """Load input-independent code once; no case file is read here."""
+    """Explicit preload for callers of the original Python API."""
+    from util.input_io import preload_library
+    from util import finish, geometry, allocate_channels, optimize_slots, optimize_pins, flip_orientation, local_rows
     preload_library()
     geometry.preload()
     optimize_slots.preload()
@@ -30,7 +29,7 @@ def preload_libraries(flip_repair=False):
     return allocate_channels.load_library()
 
 
-def run_case(input_files, output_file, transport, flip_repair=False):
+def run_case(input_files, output_file, transport=None, flip_repair=False):
     """Run one case and return timings; output_file receives the only DEF.
 
     input_files maps tech_lef/cell_lef/input_def/placement_constraints to Paths.
@@ -43,7 +42,22 @@ def run_case(input_files, output_file, transport, flip_repair=False):
         working = Path(temporary)
 
         # Read once, keep raw DEF bytes, and borrow physical pin rectangles.
-        design = read_input(input_files, working)
+        # The native parser releases the GIL. Import NumPy and the Python
+        # stages concurrently, before using the retained arrays in this thread.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as reader:
+            parsed = reader.submit(read_raw, input_files, working)
+            from util import finish, geometry, optimize_slots, optimize_pins, flip_orientation, local_rows
+            from util.legalize import legalize
+            from util.repair_tail import repair_tail
+            geometry.preload()
+            optimize_slots.preload()
+            optimize_pins.preload(PARAMETERS["excess"])
+            local_rows.preload()
+            finish.preload()
+            if flip_repair:
+                flip_orientation.preload()
+            design = read_input(input_files, working, parsed.result())
         prepare_design(design, input_files)
         physical, padding = finish.reserve(design)
         read_finished = time.perf_counter()
@@ -152,9 +166,8 @@ def main():
         folder = arguments.input_root/arguments.case
         jobs.append((files_in(folder), arguments.output_root/(arguments.case+".def")))
     flip_repair = arguments.flip_repair == "on"
-    transport = preload_libraries(flip_repair)
     for inputs, output in jobs:
-        record = run_case(inputs, output, transport, flip_repair)
+        record = run_case(inputs, output, flip_repair=flip_repair)
         print(json.dumps(record, ensure_ascii=False), flush=True)
 
 

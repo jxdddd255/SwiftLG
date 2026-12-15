@@ -3,8 +3,6 @@ import ctypes
 import json
 import os
 from pathlib import Path
-import numpy as np
-from util.orientation import placement_orientations
 from util.native_tools import PARAMETERS, BIN_DIRECTORY
 
 LIBRARY = None
@@ -41,7 +39,7 @@ class DefBuffer:
     def __del__(self):
         self.close()
 
-def read_input(input_files, working_directory):
+def read_raw(input_files, working_directory):
     """输入四个Path；返回基线设计字典，额外持有当前案例的DefBuffer。"""
     library = preload_library()
     directory = working_directory / 'compact'
@@ -53,7 +51,13 @@ def read_input(input_files, working_directory):
     handle = library.read_design(*arguments)
     if not handle:
         raise RuntimeError(library.last_error().decode('utf-8', errors='replace'))
-    retained = DefBuffer(library, handle)
+    return DefBuffer(library, handle)
+
+def read_input(input_files, working_directory, retained=None):
+    import numpy as np
+    if retained is None:
+        retained = read_raw(input_files, working_directory)
+    directory = working_directory / 'compact'
     metadata = json.loads((directory / 'metadata.json').read_text())
     arrays = {}
     for name in ['cell_xy', 'cell_index', 'original_xy', 'templates',
@@ -67,6 +71,8 @@ def read_input(input_files, working_directory):
 
 def write_def(design, placement, output_file, working_directory, orientations=None):
     """输入int32[N,4]布局；由内存原文直接输出DEF，关闭后释放原文。"""
+    import numpy as np
+    from util.orientation import placement_orientations
     metadata = design['metadata']
     if orientations is None:
         orientations = placement_orientations(design, placement)
@@ -87,6 +93,7 @@ def write_def(design, placement, output_file, working_directory, orientations=No
 
 def cached_array(buffer, kind, ctype, width):
     """返回借用句柄的数组视图；句柄在唯一DEF写出之后释放。"""
+    import numpy as np
     count = ctypes.c_size_t()
     address = buffer.library.cached_data(buffer.handle, kind, ctypes.byref(count))
     if not count.value:
@@ -97,6 +104,7 @@ def cached_array(buffer, kind, ctype, width):
 
 def prepare_cached(design, input_files):
     """附接半DBU引脚/固定矩形与模板对称标记；间距表由同一读取器提供。"""
+    import numpy as np
     buffer = design["def_buffer"]
     design["pin_rects"] = cached_array(buffer, 0, ctypes.c_int64, 8)
     design["pin_fixed"] = cached_array(buffer, 1, ctypes.c_int64, 8)
@@ -106,6 +114,7 @@ def prepare_cached(design, input_files):
     design["template_flip_y"] = (flags & 4) != 0
 
 def prepare_design(design, input_files):
+    import numpy as np
     """Attach borrowed pin rectangles and height weights to the parsed design.
 
     The returned design keeps its retained DEF buffer alive until write_def.

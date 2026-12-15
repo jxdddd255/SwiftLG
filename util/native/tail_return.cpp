@@ -190,9 +190,10 @@ extern "C" TAIL_EXPORT void repair_tail(
     // Net construction reads only the initial placement and immutable geometry.
     auto build_boxes=std::async(std::launch::async,[&] {
         NetBoxes boxes(n,terminals,sizes[2]);
-        for (const auto &p:initial)
-            boxes.stage(p.id,orientation(p.id,p.y),ox+p.x*pitch,oy+p.y*row_height);
-        boxes.finish(initial,true);
+        boxes.initialize([&](I i) {
+            const auto &p = initial[i];
+            return NetBoxes::Origin{orientation(i, p.y), ox + p.x * pitch, oy + p.y * row_height};
+        });
         stats[16]=elapsed(started);
         return boxes;
     });

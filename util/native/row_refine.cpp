@@ -133,9 +133,10 @@ EXPORT void row_refine(const L *shape,const I *index,const I *tmpl,const I *gp,I
     }
     auto build_boxes=std::async(std::launch::async,[&] {
         NetBoxes boxes(n,term,shape[11]);
-        for (const auto &p:pos)
-            boxes.stage(p.id,orient(p.id,p.y),ox+p.x*pt,oy+p.y*rh);
-        boxes.finish(pos,true);
+        boxes.initialize([&](I i) {
+            const auto &p = pos[i];
+            return NetBoxes::Origin{orient(i, p.y), ox + p.x * pt, oy + p.y * rh};
+        });
         return boxes;
     });
     for(size_t g=0;g<area.size();g++){

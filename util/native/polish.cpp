@@ -34,22 +34,27 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
     const int n = shape[0], rows = shape[2], nc = shape[3];
     const L ox = shape[4], oy = shape[5], pt = shape[6], rh = shape[7],
             limit = std::llround(meta[0] * rh);
-    auto m = [&](I i) { return index[2 * i]; };
+    // Trial moves query the same cell repeatedly. Keep its physical geometry
+    // and lookup keys together, including the exact pre-rounding position.
     struct Geometry {
-        I h, w, span, gx, gy;
+        I h, w, span, gx, gy, padding, master, region;
+        L x0, y0, displacement;
+        double weight;
     };
     std::vector<Geometry> cell(n);
     for (I i = 0; i < n; i++) {
-        I width = tmpl[3 * m(i)];
-        cell[i] = {tmpl[3 * m(i) + 1], width, width + pad[i], I(std::lround(double(gp[2 * i] - ox) / pt)),
-                   I(std::lround(double(gp[2 * i + 1] - oy) / rh))};
+        const I id = index[2*i], width = tmpl[3*id];
+        const L x0 = gp[2*i] - ox, y0 = gp[2*i+1] - oy;
+        cell[i] = {tmpl[3*id + 1], width, width + pad[i], I(std::lround(double(x0)/pt)),
+                   I(std::lround(double(y0)/rh)), pad[i], id, index[2*i+1], x0, y0, 0, 0};
     }
+    auto m = [&](I i) { return cell[i].master; };
     auto h = [&](I i) { return cell[i].h; };
     auto w = [&](I i) { return cell[i].w; };
     auto span = [&](I i) { return cell[i].span; };
-    auto xx = [&](I i, Place p) { return p.x + ((p.o & 2) ? 0 : pad[i]); };
+    auto xx = [&](I i, Place p) { return p.x + ((p.o & 2) ? 0 : cell[i].padding); };
     auto dist = [&](I i, Place p) {
-        return std::abs(ox + pt * xx(i, p) - gp[2 * i]) + std::abs(oy + rh * p.y - gp[2 * i + 1]);
+        return std::abs(pt * xx(i, p) - cell[i].x0) + std::abs(rh * p.y - cell[i].y0);
     };
     auto gx = [&](I i) { return cell[i].gx; };
     auto gy = [&](I i) { return cell[i].gy; };
@@ -134,13 +139,12 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             }
         }
     };
-    std::vector<L> d(n);
     L peak = 0, total = 0;
     for (I i = 0; i < n; i++) {
-        Place p{out[4 * i] - pad[i], out[4 * i + 1], out[4 * i + 2], -1};
+        Place p{out[4 * i] - cell[i].padding, out[4 * i + 1], out[4 * i + 2], -1};
         for (I id : bands[h(i) * rows + p.y]) {
             const I *c = ch + 9 * id;
-            if (c[2] == index[2 * i + 1] && c[3] <= p.x && c[4] >= p.x + span(i)) {
+            if (c[2] == cell[i].region && c[3] <= p.x && c[4] >= p.x + span(i)) {
                 p.channel = id;
                 break;
             }
@@ -150,9 +154,9 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
         pos[i] = p;
         paint(i, p, i);
         order[i] = i;
-        d[i] = dist(i, p);
-        peak = std::max(peak, d[i]);
-        total += d[i];
+        cell[i].displacement = dist(i, p);
+        peak = std::max(peak, cell[i].displacement);
+        total += cell[i].displacement;
     }
     std::atomic<I> work{0};
     std::vector<std::vector<I>> starting(rows);
@@ -166,7 +170,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                 if (bad[i] && mirror(i)) {
                     auto q = p;
                     q.o ^= 2;
-                    if (dist(i, q) <= std::min(peak, std::max(limit, d[i])) && risk(i, q) < bad[i])
+                    if (dist(i, q) <= std::min(peak, std::max(limit, cell[i].displacement)) && risk(i, q) < bad[i])
                         p = q;
                 }
             }
@@ -185,8 +189,8 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
         rep[1] += bad[i];
         bad[i] = risk(i, pos[i]);
         rep[2] += bad[i];
-        total += dist(i, pos[i]) - d[i];
-        d[i] = dist(i, pos[i]);
+        total += dist(i, pos[i]) - cell[i].displacement;
+        cell[i].displacement = dist(i, pos[i]);
         if (bad[i])
             todo.push_back(i);
     }
@@ -200,22 +204,36 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             classes++;
         area += L(w(i)) * h(i) * pt;
     }
-    std::vector<double> weight(n);
     double excess = 0;
     for (I i : order)
-        if (d[i] > limit)
-            excess += double(d[i]) / limit;
+        if (cell[i].displacement > limit)
+            excess += double(cell[i].displacement) / limit;
     const double severity = 1 + peak / (100. * rh) * std::max(1., excess);
     for (I i : order)
-        weight[i] = (1 + groupWeight * severity * double(n) / (classes * hist[h(i)])) /
+        cell[i].weight = (1 + groupWeight * severity * double(n) / (classes * hist[h(i)])) /
                     (1 + groupWeight * severity);
     // A displacement in a small height class has a larger impact on the score.
     // Limit the cost per repaired pin in both placement and score units.
     auto allowance = [&](I i) {
         const double sensitivity = severity * double(n) / (classes * hist[h(i)]);
-        return std::min<double>(repairBudget, 10.0 * repairBudget * weight[i] / sensitivity) * rh * bad[i];
+        return std::min<double>(repairBudget, 10.0 * repairBudget * cell[i].weight / sensitivity) * rh * bad[i];
     };
-    auto deltaD = [&](I i, Place p) { return L(std::llround(weight[i] * (dist(i, p) - d[i]))); };
+    // Equal heights have equal weights. Tabulate short moves in DBU;
+    // llround is odd, so both directions use the same entry.
+    const L cached = std::min<L>(4 * rh, 8192);
+    std::vector<L> price[5];
+    for (const auto &c : cell) {
+        auto &line = price[c.h];
+        if (!line.empty()) continue;
+        line.resize(cached + 1);
+        for (L k = 0; k <= cached; ++k) line[k] = std::llround(c.weight * k);
+    }
+    auto deltaD = [&](I i, Place p) -> L {
+        const L delta = dist(i, p) - cell[i].displacement;
+        if (std::abs(delta) > cached) return std::llround(cell[i].weight * delta);
+        const L value = price[h(i)][std::abs(delta)];
+        return delta < 0 ? -value : value;
+    };
     const L side = 8 * rh;
     const I nx = (cols * pt + side - 1) / side, ny = (rows + 7) / 8;
     struct Bin {
@@ -253,7 +271,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
     };
     if (density) {
         for (I i : order) {
-            groupID[i] = domains.at(index[2 * i + 1]);
+            groupID[i] = domains.at(cell[i].region);
             load[groupID[i]] += L(w(i)) * h(i) * pt;
             charge(i, pos[i], 0);
         }
@@ -288,7 +306,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
         p.o ^= 2;
         return !risk(i, p);
     };
-    auto allowed = [&](I i, Place p) { return dist(i, p) <= std::min(peak, std::max(d[i], limit)); };
+    auto allowed = [&](I i, Place p) { return dist(i, p) <= std::min(peak, std::max(cell[i].displacement, limit)); };
     auto compatible = [&](I i, I y) {
         return (h(i) % 2 || pg[y] == tmpl[3 * m(i) + 2]) && (!(base_o(i, y) & 1) || (sym[m(i)] & 4));
     };
@@ -338,6 +356,8 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                     if (seen[j] == stamp)
                         return false;
                     Place q = pos[j];
+                    if (std::min(q.y + h(j), p.y + h(i)) - std::max(q.y, p.y) > 1)
+                        return false;
                     q.x = start;
                     const I *c = ch + 9 * q.channel;
                     // Stop at the strip edge, or when the outward distance
@@ -345,15 +365,13 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                     while (true) {
                         if (q.x<c[3] || q.x+span(j)>c[4]) return false;
                         if (clean(j,q) && allowed(j,q)) break;
-                        if ((dir<0 ? q.x+pad[j]<=gx(j) : q.x>=gx(j)) &&
-                            dist(j,q)-pad[j]*pt>std::min(peak,std::max(d[j],limit))) return false;
+                        if ((dir<0 ? q.x+cell[j].padding<=gx(j) : q.x>=gx(j)) &&
+                            dist(j,q)-cell[j].padding*pt>std::min(peak,std::max(cell[j].displacement,limit))) return false;
                         q.x+=dir;
                     }
                     if (h(j) > 1) {
                         for (I b = q.y; b < q.y + h(j); b++)
                             if (b != y) {
-                                if (b >= p.y && b < p.y + h(i))
-                                    return false;
                                 for (I a = q.x; a < q.x + span(j); a++)
                                     if (at(a, b) != -1 && at(a, b) != j)
                                         return false;
@@ -405,9 +423,9 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                 mark(j, pos[j]);
                 mark(j, a.p);
             }
-            total += dist(j, a.p) - d[j];
+            total += dist(j, a.p) - cell[j].displacement;
             pos[j] = a.p;
-            d[j] = dist(j, a.p);
+            cell[j].displacement = dist(j, a.p);
             bad[j] = risk(j, a.p);
             paint(j, a.p, j);
         }
@@ -433,7 +451,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                 x = b.x + span(j);
                 if (b.y != y)
                     continue;
-                if (index[2 * i + 1] != index[2 * j + 1])
+                if (cell[i].region != cell[j].region)
                     return false;
                 Place q{b.x + shift, a.y + b.y - p.y, 0, -1};
                 if (!compatible(j, q.y))
@@ -446,7 +464,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                 else
                     for (I id : bands[h(j) * rows + q.y]) {
                         const I *c = ch + 9 * id;
-                        if (c[2] == index[2 * j + 1] && c[3] <= q.x && q.x + span(j) <= c[4]) {
+                        if (c[2] == cell[j].region && c[3] <= q.x && q.x + span(j) <= c[4]) {
                             q.channel = id;
                             break;
                         }
@@ -471,11 +489,11 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                            [&](I j,I dir,I slack)->I {
                 if(h(j)>1) return 0;
                 Place q=pos[j];
-                const I shift=std::min(slack,dir*(gx(j)-pad[j]-q.x));
+                const I shift=std::min(slack,dir*(gx(j)-cell[j].padding-q.x));
                 if(shift<=0) return 0;
                 q.x+=dir*shift;
                 const auto c=ch+9*q.channel;
-                if(q.x<c[3] || q.x+span(j)>c[4] || !clean(j,q) || dist(j,q)>=d[j]) return 0;
+                if(q.x<c[3] || q.x+span(j)>c[4] || !clean(j,q) || dist(j,q)>=cell[j].displacement) return 0;
                 saving-=deltaD(j,q);
                 relief.push_back({j,q});
                 return shift;
@@ -486,18 +504,18 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
     // Pin-clean positions may spend the saved violation cost, while a
     // displacement pass can spend only the movement recovered by its chain.
     auto budget=[&](I i,L credit) {
-        const L cap=std::min(peak,std::max(d[i],limit));
-        return std::min(cap,d[i]+L(std::ceil(std::max<L>(0,credit)/weight[i])));
+        const L cap=std::min(peak,std::max(cell[i].displacement,limit));
+        return std::min(cap,cell[i].displacement+L(std::ceil(std::max<L>(0,credit)/cell[i].weight)));
     };
     // A pin can become clear strictly inside a vacancy. Otherwise test
     // the projection, nearby sites, and touching or flush edges.
     std::vector<I> anchors;
     anchors.reserve(32);
     auto sites = [&](I i,const L &reach,const std::function<void(Place)> &callback) {
-        const I px=gx(i)-pad[i];
-        near_rows(rows,h(i),gp[2*i+1]-oy,rh,reach+1,[&](I y,L dy) {
+        const I px=gx(i)-cell[i].padding;
+        near_rows(rows,h(i),cell[i].y0,rh,reach+1,[&](I y,L dy) {
             if (dy>reach || !compatible(i,y)) return;
-            near_bands(bands[h(i)*rows+y],ch,index[2*i+1],span(i),px,-1,[&](I cid,const I *c,I x){
+            near_bands(bands[h(i)*rows+y],ch,cell[i].region,span(i),px,-1,[&](I cid,const I *c,I x){
                 if (dist(i,{x,y,base_o(i,y),cid})>reach) return false;
                 auto offer=[&](I u) {
                     Place p{u,y,base_o(i,y),cid};
@@ -537,14 +555,14 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
     };
     // Jump past occupied intervals when searching a free spot for a blocker.
     auto vacant = [&](I i, L reach, Place &target) {
-        const I px = gx(i) - pad[i];
+        const I px = gx(i) - cell[i].padding;
         L bestDist = std::min({limit, peak, reach}) + 1;
         bool found = false;
-        near_rows(rows,h(i),gp[2*i+1]-oy,rh,bestDist,[&](I y,L vertical) {
+        near_rows(rows,h(i),cell[i].y0,rh,bestDist,[&](I y,L vertical) {
                 if (!compatible(i,y)) return;
-                near_bands(bands[h(i)*rows+y],ch,index[2*i+1],span(i),px,-1,[&](I cid,const I *c,I x0){
-                    if(dist(i,{x0,y,base_o(i,y),cid})>=bestDist+pad[i]*pt) return false;
-                    const I radius = 1 + (bestDist - vertical) / pt + pad[i];
+                near_bands(bands[h(i)*rows+y],ch,cell[i].region,span(i),px,-1,[&](I cid,const I *c,I x0){
+                    if(dist(i,{x0,y,base_o(i,y),cid})>=bestDist+cell[i].padding*pt) return false;
+                    const I radius = 1 + (bestDist - vertical) / pt + cell[i].padding;
                     // Intersect all rows. A run of w consecutive one bits
                     // admits a width-w cell. Enumerate legal starts in x order.
                     if (span(i) <= 32) {
@@ -555,6 +573,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                                 const auto *a = vacantBits.data() + size_t(b) * stride + x / 32;
                                 mask &= uint64_t(a[0]) | (uint64_t(a[1]) << 32);
                             }
+                            if (!uint32_t(mask)) continue;
                             for (I run = 1; run < span(i); run *= 2)
                                 mask &= mask >> std::min(run, span(i) - run);
                             uint32_t starts = uint32_t(mask);
@@ -567,7 +586,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                                 Place p{site, y, base_o(i, y), cid};
                                 // A mirror can save at most pad sites. Beyond the GP
                                 // even that lower bound increases toward the right.
-                                if (dist(i,p)-pad[i]*pt >= bestDist) {
+                                if (dist(i,p)-cell[i].padding*pt >= bestDist) {
                                     if(site >= gx(i)) return true;
                                     starts &= starts-1;
                                     continue;
@@ -656,7 +675,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             paint(a.i,a.p,a.i);
         }
     };
-    auto priority=[&](I j){return weight[j];};
+    auto priority=[&](I j){return cell[j].weight;};
     I searchId=0,available=0;
     std::function<bool(I,L,int)> fill=[&](I i,L reach,int depth) {
         if(!available || visited[i]==searchId) return false;
@@ -672,7 +691,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             if(!blockers(i,p,group,1) || group.empty()) return;
             const I j=group[0];
             if(locked[j] || visited[j]==searchId) return;
-            choices.push_back({dist(i,p)-std::min(d[j],rh)+pt*(span(j)-span(i)),j,p});
+            choices.push_back({dist(i,p)-std::min(cell[j].displacement,rh)+pt*(span(j)-span(i)),j,p});
         });
         std::sort(choices.begin(),choices.end(),[](const Link &a,const Link &b){return a.price<b.price;});
         I tries=0;
@@ -700,8 +719,9 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
         std::vector<I> group;
         paint(i, pos[i], -1);
         sites(i, reach, [&](Place p) {
-            if(!blockers(i,p,group,max_blockers)) return;
             L cost = dist(i, p);
+            if (I(opts.size()) == attempts && cost > opts.front().cost) return;
+            if (!blockers(i, p, group, max_blockers)) return;
             for (I j : group)
                 cost += rh * (1 + h(j) * h(j)) / 3 + span(j) * span(j) * pt / 6;
             const Option entry{cost,p};
@@ -714,7 +734,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             std::push_heap(opts.begin(),opts.end(),cheaper);
             // Obstacle charges are nonnegative. No farther site can enter
             // the shortlist once its own displacement exceeds the last price.
-            if (I(opts.size())==attempts) reach=std::min(reach,opts.front().cost+pad[i]*pt);
+            if (I(opts.size())==attempts) reach=std::min(reach,opts.front().cost+cell[i].padding*pt);
         });
         const I count=I(opts.size());
         std::sort_heap(opts.begin(),opts.end(),cheaper);
@@ -791,7 +811,9 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
         const L saving = heal ? 0 : reclaim(i);
         paint(i, prev, -1);
         best.clear();
-        L best_cost = heal ? L((std::max(peak, d[i]) + 4 * rh) * (1 + weight[i])) : 0;
+        L best_cost = heal ? L((std::max(peak, cell[i].displacement) + 4 * rh) * (1 + cell[i].weight)) : 0;
+        L reach=budget(i,heal?L(allowance(i)):saving);
+        const L credit=heal?rh/2:saving;
         auto submit = [&](Place p, L cost) {
             if (saving && (p.y >= prev.y + h(i) || p.y + h(i) <= prev.y)) {
                 bool independent = true;
@@ -814,13 +836,17 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             if (cost < best_cost) {
                 best_cost = cost;
                 best = moves;
+                // A later move must pass deltaD < best_cost + credit.
+                // Round outwards and keep the full possible mirror offset.
+                if (!heal) {
+                    const L upper = cell[i].displacement + L(std::ceil((best_cost + credit) / cell[i].weight));
+                    reach = std::min(reach, upper + cell[i].padding * pt);
+                }
             }
         };
-        L reach=budget(i,heal?L(allowance(i)):saving);
         sites(i,reach,[&](Place p) {
             if (!heal && p.x==prev.x && p.y==prev.y) return;
             const L delta=deltaD(i,p);
-            const L credit=heal?rh/2:saving;
             if (delta>=best_cost+credit) return;
             const bool free=free_at(i,p);
             if (!free && (heal || delta<best_cost)) {
@@ -831,11 +857,20 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             // Each occupied pivot has two relative orders, one per side.
             // Enumerate only rows whose order actually changes, center first.
             unsigned choices=0;
-            if (!free)
-                for (I k=0;k<h(i);++k)
-                    if (at(p.x+span(i)/2,p.y+k)>=0) choices|=1u<<k;
+            bool sharedPivot=false;
+            if (!free) {
+                I last=-1;
+                for (I k=0;k<h(i);++k) {
+                    const I j=at(p.x+span(i)/2,p.y+k);
+                    if (j>=0 && j==last) { sharedPivot=true; break; }
+                    if (j>=0) choices|=1u<<k;
+                    last=j;
+                }
+            }
+            // squeeze rejects a pushed neighbor occupying another target row.
+            // A shared pivot must be pushed for every choice of its cut.
             unsigned flips=0;
-            do {
+            if (!sharedPivot) do {
                 L cost=delta;
                 moves.clear();
                 if (free || squeeze(i,p,flips,cost,best_cost)) submit(p,cost);
@@ -861,7 +896,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
                 }
             }
             // deltaD is rounded; retain one DBU of slack on the price bound.
-            reach=std::min(reach,d[i]+L(std::ceil(double(best_cost+credit+1)/weight[i]))+pad[i]*pt);
+            reach=std::min(reach,cell[i].displacement+L(std::ceil(double(best_cost+credit+1)/cell[i].weight))+cell[i].padding*pt);
         });
         apply(i);
     };
@@ -892,7 +927,7 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
 
     for (pass = 1; pass <= sweeps; pass++) {
         for (I i : order)
-            if (!bad[i] && d[i] > L(minDistance * rh) && active(i))
+            if (!bad[i] && cell[i].displacement > L(minDistance * rh) && active(i))
                 relocate(i, false);
         slide(1);
         slide(-1);
@@ -905,11 +940,12 @@ EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I 
             nets.stage(i, p.o, ox + xx(i, p) * pt, oy + p.y * rh);
             point.push_back({i, xx(i, p), p.y, p.channel});
         };
+        nets.initialize([&](I i) {
+            const Place p = pos[i];
+            return NetBoxes::Origin{p.o, ox + xx(i, p) * pt, oy + p.y * rh};
+        });
         for (I i : order)
-            stage(i, pos[i]);
-        nets.finish(point, true);
-        for (I i : order)
-            if (mirror(i) && !pad[i]) {
+            if (mirror(i) && !cell[i].padding) {
                 Place q = pos[i];
                 q.o ^= 2;
                 if (risk(i, q) > bad[i])
