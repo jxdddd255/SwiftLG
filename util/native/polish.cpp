@@ -27,7 +27,7 @@ struct Action {
 EXPORT int polish(const L *shape, const I *index, const I *tmpl, const I *gp, I *out, const I *ch,
                   const I *pg, const I *ro, const I *sym, const I *pad, const L *pins, const L *fixed,
                   const double *term, const double *meta, double *rep) {
-    constexpr int sweeps = 3;
+    constexpr int sweeps = 5;
     constexpr double minDistance = 0.5;
     constexpr double groupWeight = 0.25;
     constexpr double densityWeight = 0.95;

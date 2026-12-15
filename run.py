@@ -53,8 +53,7 @@ def run_case(input_files, output_file, transport, flip_repair=False):
         table = geometry.build_channels(arrays["strips"], arrays["row_ptr"].ravel())
         channels_finished = time.perf_counter()
         candidates = geometry.find_candidates(design, table, int(PARAMETERS["top"]), 8)
-        candidates, assignment = allocate_channels.assign(transport, design, candidates,
-            PARAMETERS["density"], PARAMETERS["window"], {}, 0.)
+        assignment = {}
         assigned = time.perf_counter()
 
         # Repair conflicts and solve fixed-row/order horizontal placement.

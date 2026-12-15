@@ -1640,27 +1640,7 @@ FlowResult finish(Graph &g, bool partition = false) {
         std::cout.write(reinterpret_cast<const char *>(assigned.data()), assigned.size() * sizeof(I));
         std::cout.flush();
     }
-    auto original = finish_basic(g, partition);
-    if (!original.ran)
-        return original;
-    std::vector<I> selected(g.s.cells.size());
-    for (I i = 0; i < I(selected.size()); ++i)
-        selected[i] = g.p.ids[i][g.rank[i]];
-    const L changes = order_stats.changed;
-    auto witness = original.x;
-    refine_pair_order(g.s, g.t, selected, witness);
-    if (order_stats.changed == changes)
-        return original;
-    Graph reordered(g.s, g.t, g.p, g.times, g.counts);
-    reordered.rank = g.rank;
-    for (I i = 0; i < I(selected.size()); ++i) {
-        reordered.bounds(i);
-        reordered.key[i] = witness[i] + g.s.cells[i].w * .5;
-        reordered.insert(i, false);
-    }
-    reordered.propagate_all(false);
-    auto result = finish_basic(reordered, partition);
-    return result;
+    return finish_basic(g, partition);
 }
 // Keep the feasible majority, then repair only the residual cells in real gaps.
 // A final full-cell flow uses the achieved row order, rather than forcing the

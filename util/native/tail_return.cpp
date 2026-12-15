@@ -119,6 +119,8 @@ extern "C" TAIL_EXPORT void repair_tail(
     struct Region {
         double before=0, after=0;
         L peak=0;
+        I over_count=0;
+        L over_movement=0;
         bool valid=true, use=false;
     };
     std::map<I,Region> regions;
@@ -141,7 +143,9 @@ extern "C" TAIL_EXPORT void repair_tail(
         const L next=distance(i,proposal[3*i],proposal[3*i+1]);
         reg.after+=weight*next;
         reg.peak=std::max(reg.peak,next);
-        if (next>limit) reg.valid=false;
+        // Compare both over-limit count and total movement in the same region.
+        if (prior>limit) { --reg.over_count; reg.over_movement-=prior; }
+        if (next>limit) { ++reg.over_count; reg.over_movement+=next; }
         stats[66]+=weight*next;
         stats[67]+=next>limit;
         stats[68]=std::max(stats[68],double(next));
@@ -150,7 +154,7 @@ extern "C" TAIL_EXPORT void repair_tail(
     stats[65]=sum_before;
     for (auto &entry:regions) {
         auto &g=entry.second;
-        g.use=g.valid && g.after<g.before && (g.peak<=reference_peak ||
+        g.use=g.valid && g.over_count<=0 && g.over_movement<=0 && g.after<g.before && (g.peak<=reference_peak ||
               (g.before-g.after)*(100*row_height+g.peak)>sum_before*(g.peak-reference_peak));
     }
     for (I i=0;i<n;++i) if (region[i]->use) {
