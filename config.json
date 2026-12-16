@@ -26,8 +26,8 @@
     "max_push": 15
   },
   "polish": {
-    "sweeps": 5,
-    "min_distance": 0.2,
+    "sweeps": 7,
+    "min_distance": 0.15,
     "group_weight": 0.85,
     "density_weight": 0.68,
     "repair_attempts": 144,
