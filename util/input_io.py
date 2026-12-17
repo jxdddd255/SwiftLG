@@ -106,7 +106,13 @@ def prepare_cached(design, input_files):
     """附接半DBU引脚/固定矩形与模板对称标记；间距表由同一读取器提供。"""
     import numpy as np
     buffer = design["def_buffer"]
-    design["pin_rects"] = cached_array(buffer, 0, ctypes.c_int64, 8)
+    pins = cached_array(buffer, 0, ctypes.c_int64, 8)
+    # 仅可移动单元查询引脚风险。固定 SRAM 的高引脚会扩大每行的障碍搜索范围。
+    arrays = design["arrays"]
+    used = np.zeros(len(arrays["templates"]), dtype=bool)
+    used[arrays["cell_index"][:, 0]] = True
+    keep = used[pins[:, 0]]
+    design["pin_rects"] = pins if keep.all() else pins[keep]
     design["pin_fixed"] = cached_array(buffer, 1, ctypes.c_int64, 8)
     design["terminals"] = cached_array(buffer, 3, ctypes.c_double, 8)
     flags = cached_array(buffer, 2, ctypes.c_int32, 1).ravel()
@@ -114,12 +120,12 @@ def prepare_cached(design, input_files):
     design["template_flip_y"] = (flags & 4) != 0
 
 def prepare_design(design, input_files):
-    import numpy as np
-    """Attach borrowed pin rectangles and height weights to the parsed design.
+    """Attach movable pin rectangles and height weights to the parsed design.
 
     The returned design keeps its retained DEF buffer alive until write_def.
     Coordinates use site columns and row indices; pins use half-DBU rectangles.
     """
+    import numpy as np
     prepare_cached(design, input_files)
     arrays = design["arrays"]
     heights = arrays["templates"][arrays["cell_index"][:, 0], 1]
